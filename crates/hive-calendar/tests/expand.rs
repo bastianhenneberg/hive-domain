@@ -363,7 +363,7 @@ fn unknown_tzid_is_a_problem_not_utc() {
 
 #[test]
 fn unsupported_rule_part_kept_and_reported() {
-    let rule = "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1";
+    let rule = "FREQ=YEARLY;BYWEEKNO=20";
     let e = event(1, hour(date(2027, 1, 29), 9, 0), EventEnd::Open, Some(rule));
     let x = expand(
         std::slice::from_ref(&e),
@@ -375,7 +375,7 @@ fn unsupported_rule_part_kept_and_reported() {
     assert_eq!(starts(&x), ["2027-01-29T08:00:00Z"]);
     assert_eq!(
         x.problems[0].kind,
-        ProblemKind::UnsupportedRule(vec!["BYSETPOS=-1".into()])
+        ProblemKind::UnsupportedRule(vec!["BYWEEKNO=20".into()])
     );
     assert!(to_ics(&e).contains(&format!("RRULE:{rule}\r\n")));
     assert_eq!(e.rule_text.as_deref(), Some(rule));
@@ -410,4 +410,84 @@ fn limit_reports_truncated() {
     );
     assert_eq!(x.problems[0].kind, ProblemKind::RuleYieldsNothing);
     assert_eq!(starts(&x), ["2027-01-30..2027-01-30"]);
+}
+
+#[test]
+fn bysetpos_last_workday_of_month() {
+    let rule = "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1";
+    let parsed: hive_calendar::RecurrenceRule = rule.parse().unwrap();
+    assert_eq!(
+        (parsed.by_set_pos.as_slice(), parsed.to_string().as_str()),
+        (&[-1][..], rule)
+    );
+    assert_eq!(parsed.not_expanded(), Vec::<String>::new());
+    let last_workday = event(1, hour(date(2027, 1, 29), 9, 0), EventEnd::Open, Some(rule));
+    assert_eq!(
+        starts(&run(
+            &[last_workday],
+            "2027-01-01T00:00:00Z",
+            "2027-06-01T00:00:00Z"
+        )),
+        [
+            "2027-01-29T08:00:00Z",
+            "2027-02-26T08:00:00Z",
+            "2027-03-31T07:00:00Z",
+            "2027-04-30T07:00:00Z",
+            "2027-05-31T07:00:00Z"
+        ]
+    );
+    let first_and_last_monday = event(
+        2,
+        hour(date(2027, 3, 1), 18, 0),
+        EventEnd::Open,
+        Some("FREQ=MONTHLY;BYDAY=MO;BYSETPOS=1,-1"),
+    );
+    assert_eq!(
+        starts(&run(
+            &[first_and_last_monday],
+            "2027-03-01T00:00:00Z",
+            "2027-05-01T00:00:00Z"
+        )),
+        [
+            "2027-03-01T17:00:00Z",
+            "2027-03-29T16:00:00Z",
+            "2027-04-05T16:00:00Z",
+            "2027-04-26T16:00:00Z"
+        ]
+    );
+    for bad in [
+        "FREQ=MONTHLY;BYSETPOS=0",
+        "FREQ=MONTHLY;BYSETPOS=367",
+        "FREQ=MONTHLY;BYSETPOS=x",
+    ] {
+        assert!(
+            matches!(
+                bad.parse::<hive_calendar::RecurrenceRule>(),
+                Err(hive_calendar::RuleError::Part(_))
+            ),
+            "{bad}"
+        );
+    }
+    let built = hive_calendar::RecurrenceRule::new(hive_calendar::Frequency::Monthly)
+        .at_positions(vec![-1]);
+    assert_eq!(built.to_string(), "FREQ=MONTHLY;BYSETPOS=-1");
+}
+
+#[test]
+fn bysetpos_positive_with_count() {
+    // The second of Monday, Wednesday, Friday each week: Wednesdays; COUNT counts after it.
+    let e = event(
+        1,
+        hour(date(2027, 3, 3), 9, 0),
+        EventEnd::Open,
+        Some("FREQ=WEEKLY;BYDAY=MO,WE,FR;BYSETPOS=2;COUNT=3"),
+    );
+    assert_eq!(
+        starts(&run(&[e], "2027-03-01T00:00:00Z", "2027-04-01T00:00:00Z")),
+        [
+            "2027-03-03T08:00:00Z",
+            "2027-03-10T08:00:00Z",
+            "2027-03-17T08:00:00Z"
+        ]
+    );
 }

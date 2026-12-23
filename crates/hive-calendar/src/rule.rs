@@ -76,9 +76,11 @@ pub struct RecurrenceRule {
     pub by_month_day: Vec<i8>,
     /// `BYMONTH` (1…12).
     pub by_month: Vec<i8>,
+    /// `BYSETPOS` (±1…366): which of each period's dates to keep, negative from the end.
+    pub by_set_pos: Vec<i16>,
     /// `WKST` (Monday when missing).
     pub week_start: Weekday,
-    /// Parts this crate does not expand, as written (`BYSETPOS=-1` …).
+    /// Parts this crate does not expand, as written (`BYWEEKNO=20` …).
     pub unsupported: Vec<String>,
     text: String,
 }
@@ -123,6 +125,7 @@ impl RecurrenceRule {
             by_day: Vec::new(),
             by_month_day: Vec::new(),
             by_month: Vec::new(),
+            by_set_pos: Vec::new(),
             week_start: Weekday::Monday,
             unsupported: Vec::new(),
             text: String::new(),
@@ -167,6 +170,14 @@ impl RecurrenceRule {
     #[must_use]
     pub fn in_months(mut self, months: Vec<i8>) -> Self {
         self.by_month = months;
+        self.text = self.render();
+        self
+    }
+
+    /// Only these positions of each period's dates (`BYSETPOS`; `-1` = the last).
+    #[must_use]
+    pub fn at_positions(mut self, positions: Vec<i16>) -> Self {
+        self.by_set_pos = positions;
         self.text = self.render();
         self
     }
@@ -229,6 +240,10 @@ impl RecurrenceRule {
         }
         if !self.by_month.is_empty() {
             parts.push(format!("BYMONTH={}", list(&self.by_month)));
+        }
+        if !self.by_set_pos.is_empty() {
+            let pos: Vec<String> = self.by_set_pos.iter().map(ToString::to_string).collect();
+            parts.push(format!("BYSETPOS={}", pos.join(",")));
         }
         if self.week_start != Weekday::Monday {
             parts.push(format!("WKST={}", weekday_text(self.week_start)));
@@ -309,6 +324,15 @@ impl FromStr for RecurrenceRule {
                             return Err(RuleError::Part(name));
                         }
                         r.by_month.push(m);
+                    }
+                }
+                "BYSETPOS" => {
+                    for p in value.split(',') {
+                        let p: i16 = number(&name, p)?;
+                        if p == 0 || !(-366..=366).contains(&p) {
+                            return Err(RuleError::Part(name));
+                        }
+                        r.by_set_pos.push(p);
                     }
                 }
                 "WKST" => r.week_start = weekday(&value).ok_or(RuleError::Part(name))?,

@@ -256,7 +256,32 @@ fn period_dates(rule: &RecurrenceRule, start: civil::Date, n: i64) -> Option<Vec
             v
         }
     };
-    Some(dates)
+    Some(at_positions(dates, &rule.by_set_pos))
+}
+
+/// `BYSETPOS`: keep the dates at these 1-based positions of the period's sorted set, negative
+/// from the end (`-1` = the last). No positions = all dates.
+fn at_positions(mut dates: Vec<civil::Date>, positions: &[i16]) -> Vec<civil::Date> {
+    if positions.is_empty() {
+        return dates;
+    }
+    dates.sort();
+    dates.dedup();
+    let len = dates.len();
+    let mut picked: Vec<civil::Date> = positions
+        .iter()
+        .filter_map(|&p| {
+            let index = if p > 0 {
+                usize::try_from(p - 1).ok()
+            } else {
+                len.checked_sub(usize::from(p.unsigned_abs()))
+            }?;
+            dates.get(index).copied()
+        })
+        .collect();
+    picked.sort();
+    picked.dedup();
+    picked
 }
 
 /// Whether a slot is past the rule's `UNTIL`.
