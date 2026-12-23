@@ -13,10 +13,12 @@ allow = [
     "Apache-2.0",
     "BSD-3-Clause",
     "Unicode-3.0",
+    # zlib-rs (pure-Rust zlib) via automerge -> flate2: permissive, OSI and FSF approved.
+    "Zlib",
 
 ]
 confidence-threshold = 0.9
-# Nur die eigenen Crates mit `publish = false`; fremde bleiben geprüft.
+# Only our own crates (`publish = false`); third-party crates stay checked.
 private = { ignore = true }
 
 [bans]
