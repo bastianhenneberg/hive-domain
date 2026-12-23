@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/hive-sync", "crates/hive-tasks"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+
+[workspace.dependencies]
+hive-sync = { path = "crates/hive-sync", version = "0.1.0" }
+# CRDT (F1). Pinned exactly: every 0.x minor breaks the API. Only hive-sync sees its types.
+automerge = { version = "=0.13.0", default-features = false }
+# Parser layer only (generic components/properties). Pulls chrono transitively; chrono never
+# appears in a public signature and never reaches hive-sync.
+icalendar = { version = "0.17.18", default-features = false, features = ["parser"] }
+# No tz database, no system time zone: no I/O.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+uuid = { version = "1.30.0", default-features = false, features = ["std", "serde", "v7"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+redundant_clone = "warn"
+needless_collect = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"

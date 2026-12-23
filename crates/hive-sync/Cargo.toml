@@ -1,0 +1,25 @@
+[package]
+name = "hive-sync"
+description = "Sync core: envelope (bundles, cursor, receipts, relay) and Automerge documents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = ["doc"]
+# Automerge documents. Without it, only the envelope (usable by the Wabe).
+doc = ["dep:automerge"]
+
+[dependencies]
+automerge = { workspace = true, optional = true }
+jiff.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
