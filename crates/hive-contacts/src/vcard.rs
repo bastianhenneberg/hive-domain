@@ -39,7 +39,7 @@ pub enum VCardError {
     /// More than [`MAX_VCARD_BYTES`].
     #[error("the vCard text is too large")]
     TooLarge,
-    /// A card with more than [`MAX_LINES`] lines.
+    /// A card with more lines than this crate reads (`MAX_LINES`).
     #[error("a card has too many lines")]
     TooManyLines,
     /// A content line that cannot be read (line number, 1-based, unfolded).

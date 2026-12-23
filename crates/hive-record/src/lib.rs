@@ -1,7 +1,7 @@
 //! Helpers every record module (tasks, calendar …) shares. Not the register: no list of
 //! modules, no rows, no tools. Only what would otherwise be copied.
 //!
-//! - [`write`]: apply edits to one document, skipping what does not change, refusing documents
+//! - [`write()`]: apply edits to one document, skipping what does not change, refusing documents
 //!   of a newer schema major, stamping [`UPDATED_AT`].
 //! - [`ms`]/[`ts`]: timestamps as milliseconds in the document.
 //! - [`ical`]: content lines and the lossless `X-HIVE-FIELD-<NAME>` property names.
@@ -17,7 +17,7 @@ use jiff::Timestamp;
 /// Field every record carries: when it last changed (ms since the epoch).
 pub const UPDATED_AT: &str = "updated_at";
 
-/// Why [`write`] did not write.
+/// Why [`write()`] did not write.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum WriteError {
