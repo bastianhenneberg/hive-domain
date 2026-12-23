@@ -3,9 +3,9 @@
 #![expect(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
 use hive_sync::envelope::{
-    Bundle, BundleId, ChangeHash, Cursor, DeviceId, Discard, DocumentId, MemoryOutbox, MemoryRelay,
-    OutboxStore, Pulled, Receipt, RejectReason, Relay, Remote, Seal, SealError, SealedChange,
-    Space, acknowledge, next_bundle, open_pulled, record_pulled,
+    Bundle, BundleError, BundleId, BundleLimits, ChangeHash, Cursor, DeviceId, Discard, DocumentId,
+    MemoryOutbox, MemoryRelay, OutboxStore, Pulled, Receipt, RejectReason, Relay, Remote, Seal,
+    SealError, SealedChange, Space, acknowledge, next_bundle, open_pulled, record_pulled,
 };
 use jiff::Timestamp;
 
@@ -30,6 +30,13 @@ fn change(document: DocumentId, n: u16) -> SealedChange {
 
 fn space() -> Space {
     Space::Personal(Remote::primary("hive.example".parse().unwrap()))
+}
+
+fn at_most(changes: usize) -> BundleLimits {
+    BundleLimits {
+        changes,
+        ..BundleLimits::default()
+    }
 }
 
 fn bid(n: u8) -> BundleId {
@@ -98,15 +105,15 @@ fn bundle_never_exceeds_max() {
     for n in 0..1203 {
         out.record_change(&space(), &change(d, n), at(1)).unwrap();
     }
-    let big = next_bundle(&out, &space(), 10_000, &XorSeal, bid(1))
+    let big = next_bundle(&out, &space(), &at_most(10_000), &XorSeal, bid(1))
         .unwrap()
         .unwrap();
     assert_eq!(big.changes.len(), Bundle::MAX);
-    let small = next_bundle(&out, &space(), 7, &XorSeal, bid(2))
+    let small = next_bundle(&out, &space(), &at_most(7), &XorSeal, bid(2))
         .unwrap()
         .unwrap();
     assert_eq!(small.changes.len(), 7);
-    let none = next_bundle(&out, &Space::Local, 10, &XorSeal, bid(3)).unwrap();
+    let none = next_bundle(&out, &Space::Local, &at_most(10), &XorSeal, bid(3)).unwrap();
     assert!(none.is_none());
 }
 
@@ -160,11 +167,11 @@ fn outbox_store_never_mutates() {
     }
     out.record_change(&space(), &change(a, 1), at(2)).unwrap(); // same hash again
     let mut relay = MemoryRelay::new();
-    let bundle = next_bundle(&out, &space(), 10, &XorSeal, bid(1))
+    let bundle = next_bundle(&out, &space(), &at_most(10), &XorSeal, bid(1))
         .unwrap()
         .unwrap();
     // Connection lost before the receipt: the same changes come again.
-    let resent = next_bundle(&out, &space(), 10, &XorSeal, bid(2))
+    let resent = next_bundle(&out, &space(), &at_most(10), &XorSeal, bid(2))
         .unwrap()
         .unwrap();
     assert_eq!(resent.changes, bundle.changes);
@@ -176,8 +183,9 @@ fn outbox_store_never_mutates() {
     assert_eq!(rejected.len(), 1);
     assert_eq!(rejected[0].document, b);
     assert_eq!(out.pending(&space(), 10).unwrap(), Vec::new());
-    assert!(out.is_acknowledged(&change(b, 2).hash).unwrap());
+    assert!(out.is_acknowledged(&space(), &change(b, 2).hash).unwrap());
     out.record_discard(&Discard {
+        space: space(),
         document: b,
         hashes: vec![change(b, 2).hash],
         at: at(4),
@@ -244,7 +252,7 @@ fn envelope_types_serde_roundtrip() {
 }
 
 fn push(out: &mut MemoryOutbox, relay: &mut MemoryRelay, device: &str, n: u8) {
-    while let Some(bundle) = next_bundle(out, &space(), 2, &XorSeal, bid(n)).unwrap() {
+    while let Some(bundle) = next_bundle(out, &space(), &at_most(2), &XorSeal, bid(n)).unwrap() {
         assert!(
             bundle
                 .changes
@@ -299,5 +307,108 @@ fn envelope_client_flow_without_doc() {
             DeviceId("a".into()),
             DeviceId("b".into())
         ]
+    );
+}
+
+fn sized(document: DocumentId, n: u16, bytes: usize) -> SealedChange {
+    SealedChange {
+        bytes: vec![7; bytes],
+        ..change(document, n)
+    }
+}
+
+/// What a server measures: the JSON of the bundle.
+fn body(bundle: &Bundle) -> usize {
+    serde_json::to_vec(bundle).unwrap().len()
+}
+
+#[test]
+fn bundles_stay_below_the_body_limit_and_carry_everything() {
+    let mut out = MemoryOutbox::new();
+    // 40 changes of 1 MiB: base64 makes 53 MiB of them.
+    for n in 0..40 {
+        out.record_change(&space(), &sized(doc(1), n, SealedChange::MAX_BYTES), at(1))
+            .unwrap();
+    }
+    let mut relay = MemoryRelay::new();
+    let mut sizes = Vec::new();
+    while let Some(b) =
+        next_bundle(&out, &space(), &BundleLimits::default(), &XorSeal, bid(1)).unwrap()
+    {
+        assert!(body(&b) <= Bundle::MAX_BYTES, "{} bytes", body(&b));
+        sizes.push(b.changes.len());
+        let receipt = Relay::accept(&mut relay, &DeviceId("desk".into()), &b, at(2)).unwrap();
+        acknowledge(&mut out, &receipt).unwrap();
+    }
+    assert_eq!(sizes, [11, 11, 11, 7]);
+    assert_eq!(relay.len(&space()), 40);
+}
+
+#[test]
+fn wire_len_is_never_less_than_the_json() {
+    for bytes in 0..8 {
+        let c = sized(doc(1), 1, bytes);
+        let json = serde_json::to_vec(&c).unwrap().len() + 1; // and a comma
+        assert!((json..json + 16).contains(&c.wire_len()), "{bytes}");
+    }
+}
+
+#[test]
+fn a_change_too_large_is_an_error_after_the_rest_went_out() {
+    let mut out = MemoryOutbox::new();
+    let (a, b) = (doc(1), doc(2));
+    out.record_change(&space(), &sized(a, 0, SealedChange::MAX_BYTES + 1), at(1))
+        .unwrap();
+    for n in 1..100 {
+        out.record_change(&space(), &change(a, n), at(1)).unwrap(); // builds on the large one
+    }
+    out.record_change(&space(), &sized(b, 200, SealedChange::MAX_BYTES), at(1))
+        .unwrap();
+    let limits = BundleLimits::default();
+    let bundle = next_bundle(&out, &space(), &limits, &XorSeal, bid(1))
+        .unwrap()
+        .unwrap();
+    assert_eq!(bundle.hashes(), [change(b, 200).hash], "the other document");
+    let mut relay = MemoryRelay::new();
+    let receipt = Relay::accept(&mut relay, &DeviceId("desk".into()), &bundle, at(2)).unwrap();
+    acknowledge(&mut out, &receipt).unwrap();
+    for _ in 0..2 {
+        let stuck = match next_bundle(&out, &space(), &limits, &XorSeal, bid(2)) {
+            Err(BundleError::TooLarge(stuck)) => stuck,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(stuck.len(), 1);
+        assert_eq!((stuck[0].document, stuck[0].hash), (a, change(a, 0).hash));
+        assert_eq!(stuck[0].bytes, SealedChange::MAX_BYTES + 1);
+    }
+}
+
+#[test]
+fn a_change_counts_within_its_space_only() {
+    let mut out = MemoryOutbox::new();
+    let c = change(doc(1), 1);
+    out.record_change(&Space::Local, &c, at(1)).unwrap();
+    out.record_discard(&Discard {
+        space: Space::Local,
+        document: c.document,
+        hashes: vec![c.hash],
+        at: at(2),
+    })
+    .unwrap();
+    out.record_change(&space(), &c, at(3)).unwrap();
+    assert_eq!(out.pending(&Space::Local, 9).unwrap(), Vec::new());
+    assert_eq!(out.pending(&space(), 9).unwrap(), [c]);
+}
+
+#[test]
+fn local_changes_never_make_a_bundle() {
+    let mut out = MemoryOutbox::new();
+    out.record_change(&Space::Local, &change(doc(1), 1), at(1))
+        .unwrap();
+    let limits = BundleLimits::default();
+    assert!(
+        next_bundle(&out, &Space::Local, &limits, &XorSeal, bid(1))
+            .unwrap()
+            .is_none()
     );
 }

@@ -7,8 +7,9 @@ use std::path::PathBuf;
 
 use hive_sync::doc::{Actor, Edit, FORMAT, MemoryStore, Replica, Value};
 use hive_sync::envelope::{
-    BundleId, ChangeHash, Cursor, DeviceId, DocumentId, MemoryRelay, NoSeal, OutboxStore, Pulled,
-    PulledChange, RejectReason, Relay, RelayStore, Remote, Seal, SealError, Snapshot, Space,
+    BundleId, BundleLimits, ChangeHash, Cursor, DeviceId, DocumentId, MemoryRelay, NoSeal,
+    OutboxStore, Pulled, PulledChange, RejectReason, Relay, RelayStore, Remote, Seal, SealError,
+    Snapshot, Space,
 };
 use jiff::Timestamp;
 
@@ -55,7 +56,11 @@ impl Seal for XorSeal {
 fn push<L: Seal>(d: &mut Device<L>, relay: &mut MemoryRelay, name: &str, sp: &Space) {
     let mut n = 0u8;
     while let Some(bundle) = d
-        .next_bundle(sp, 500, BundleId::new(at(500), [n; 10]))
+        .next_bundle(
+            sp,
+            &BundleLimits::default(),
+            BundleId::new(at(500), [n; 10]),
+        )
         .unwrap()
     {
         let receipt = Relay::accept(relay, &DeviceId(name.into()), &bundle, at(501)).unwrap();
@@ -176,13 +181,21 @@ fn unacknowledged_bundle_is_resent_identically() {
     desk.edit(id(1), &[Edit::text("notes", "x")], at(2))
         .unwrap();
     let first = desk
-        .next_bundle(&space(), 500, BundleId::new(at(3), [1; 10]))
+        .next_bundle(
+            &space(),
+            &BundleLimits::default(),
+            BundleId::new(at(3), [1; 10]),
+        )
         .unwrap()
         .unwrap();
     let lost = Relay::accept(&mut relay, &DeviceId("desk".into()), &first, at(4)).unwrap();
     drop(lost); // receipt never arrives
     let again = desk
-        .next_bundle(&space(), 500, BundleId::new(at(5), [2; 10]))
+        .next_bundle(
+            &space(),
+            &BundleLimits::default(),
+            BundleId::new(at(5), [2; 10]),
+        )
         .unwrap()
         .unwrap();
     assert_eq!(again.changes, first.changes);
@@ -191,9 +204,13 @@ fn unacknowledged_bundle_is_resent_identically() {
     assert_eq!(receipt.accepted, first.hashes());
     desk.acknowledge(&receipt).unwrap();
     assert!(
-        desk.next_bundle(&space(), 500, BundleId::new(at(7), [3; 10]))
-            .unwrap()
-            .is_none()
+        desk.next_bundle(
+            &space(),
+            &BundleLimits::default(),
+            BundleId::new(at(7), [3; 10])
+        )
+        .unwrap()
+        .is_none()
     );
 }
 
@@ -377,7 +394,11 @@ fn teams_rejection_discards_local_version() {
         .edit(id(1), &[Edit::set("title", s("Angebot privat"))], at(2))
         .unwrap();
     let bundle = phone
-        .next_bundle(&teams(), 500, BundleId::new(at(3), [1; 10]))
+        .next_bundle(
+            &teams(),
+            &BundleLimits::default(),
+            BundleId::new(at(3), [1; 10]),
+        )
         .unwrap()
         .unwrap();
     let receipt = Relay::accept_with(
@@ -682,7 +703,11 @@ fn purged_document_is_forgotten_on_the_device() {
     assert!(!phone.exists(id(1)).unwrap());
     assert!(
         phone
-            .next_bundle(&space(), 500, BundleId::new(at(23), [1; 10]))
+            .next_bundle(
+                &space(),
+                &BundleLimits::default(),
+                BundleId::new(at(23), [1; 10])
+            )
             .unwrap()
             .is_none(),
         "the unsent change of the purged document is discarded"

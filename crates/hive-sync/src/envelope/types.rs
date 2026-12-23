@@ -293,6 +293,19 @@ pub struct SealedChange {
     pub bytes: Vec<u8>,
 }
 
+impl SealedChange {
+    /// Most bytes of one change (`bytes`, sealed) a server takes, unless it says otherwise.
+    pub const MAX_BYTES: usize = 1024 * 1024;
+
+    /// At least as many bytes as this change takes in the JSON of a bundle.
+    #[must_use]
+    pub fn wire_len(&self) -> usize {
+        // Field names, punctuation, the document id (36) and the hash (64) are 149 bytes; the
+        // comma between two changes and some room make 160.
+        160 + self.format.len() + self.bytes.len().div_ceil(3) * 4
+    }
+}
+
 /// Changes sent together. At most [`Bundle::MAX`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bundle {
@@ -307,12 +320,47 @@ pub struct Bundle {
 impl Bundle {
     /// Upper bound per bundle (as in the Wabe).
     pub const MAX: usize = 500;
+    /// Most bytes of a bundle as JSON a server takes, unless it says otherwise.
+    pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 
     /// The hashes of all changes in this bundle.
     #[must_use]
     pub fn hashes(&self) -> Vec<ChangeHash> {
         self.changes.iter().map(|c| c.hash).collect()
     }
+}
+
+/// How much one bundle may carry. The default is what `hive-core` takes; a device that read
+/// other limits from its server passes those.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BundleLimits {
+    /// Changes per bundle; never more than [`Bundle::MAX`].
+    pub changes: usize,
+    /// Sealed bytes of one change.
+    pub change_bytes: usize,
+    /// Bytes of the whole bundle as JSON.
+    pub body_bytes: usize,
+}
+
+impl Default for BundleLimits {
+    fn default() -> Self {
+        Self {
+            changes: Bundle::MAX,
+            change_bytes: SealedChange::MAX_BYTES,
+            body_bytes: Bundle::MAX_BYTES,
+        }
+    }
+}
+
+/// A pending change no bundle can carry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooLarge {
+    /// Its document. Later changes of it wait as well, they build on this one.
+    pub document: DocumentId,
+    /// The change.
+    pub hash: ChangeHash,
+    /// Its sealed bytes.
+    pub bytes: usize,
 }
 
 /// The server refused the changes of one document.
@@ -408,9 +456,12 @@ impl Receipt {
     }
 }
 
-/// The device dropped its local version of a document (Teams rejection). Its own record.
+/// The device no longer sends changes of a document (Teams rejection, deleted for good, moved to
+/// another space). Its own record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Discard {
+    /// The space they were to be sent to. In another space the same changes still count.
+    pub space: Space,
     /// The document.
     pub document: DocumentId,
     /// Outbox changes that no longer need to be sent.

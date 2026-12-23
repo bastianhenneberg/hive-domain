@@ -4,22 +4,27 @@
 //! as one `INSERT` (changes, receipts, discards and cursors are separate tables). Nothing in
 //! here asks to update or delete a stored change. "Pending" is a query: a change without a
 //! receipt and without a discard.
+//!
+//! A change is identified by its hash **within its space** (in SQL: unique over both), as at the
+//! relay. Receipts and discards name their space and count there only, so a change can be
+//! discarded in one space and be pending in another.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use jiff::Timestamp;
 
-use super::ids::BundleId;
+use super::ids::{BundleId, DocumentId};
 use super::seal::{Seal, SealError};
 use super::types::{
-    Bundle, ChangeHash, Cursor, Discard, Pulled, Receipt, Rejection, SealedChange, Space,
-    StoreError,
+    Bundle, BundleLimits, ChangeHash, Cursor, Discard, Pulled, Receipt, Rejection, SealedChange,
+    Space, StoreError, TooLarge,
 };
 
 /// Outbox, receipts and cursor of one device. Implemented by `RustyMail` (`SQLite`), the Wabe
 /// (`rusqlite`, append-only tables) and [`MemoryOutbox`].
 pub trait OutboxStore {
-    /// Append a local change (plain bytes). Recording the same hash again does nothing.
+    /// Append a local change (plain bytes). Recording the same hash again in the
+    /// same space does nothing.
     ///
     /// # Errors
     /// When the store fails.
@@ -60,11 +65,17 @@ pub trait OutboxStore {
     /// When the store fails.
     fn pending(&self, space: &Space, max: usize) -> Result<Vec<SealedChange>, StoreError>;
 
-    /// Whether a receipt answered this change.
+    /// Whether a receipt of this space answered the change.
     ///
     /// # Errors
     /// When the store fails.
-    fn is_acknowledged(&self, hash: &ChangeHash) -> Result<bool, StoreError>;
+    fn is_acknowledged(&self, space: &Space, hash: &ChangeHash) -> Result<bool, StoreError>;
+
+    /// Whether this device ever synced the space: any receipt or cursor is recorded for it.
+    ///
+    /// # Errors
+    /// When the store fails.
+    fn was_synced(&self, space: &Space) -> Result<bool, StoreError>;
 
     /// The latest recorded cursor of the space, [`Cursor::START`] if none.
     ///
@@ -73,30 +84,97 @@ pub trait OutboxStore {
     fn cursor(&self, space: &Space) -> Result<Cursor, StoreError>;
 }
 
-/// The next bundle for a space: pending changes, sealed, at most `max` (capped at
-/// [`Bundle::MAX`]). `None` when nothing is pending. Without a receipt the same changes come
-/// again next time; the relay recognises them by hash.
+/// Why there is no next bundle although changes are pending.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum BundleError {
+    /// The store failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// Nothing else is left to send: these changes are larger than the limits allow.
+    #[error("{} change(s) too large to send, first in document {}", .0.len(), .0.first().map(|t| t.document.to_string()).unwrap_or_default())]
+    TooLarge(Vec<TooLarge>),
+}
+
+/// How many pending changes are read at first; doubled while the bundle has room. Reading all
+/// [`Bundle::MAX`] at once could load hundreds of megabytes of which a bundle takes 16.
+const FIRST_READ: usize = 32;
+/// Room for the bundle's own fields (id, space name) in its JSON.
+const BUNDLE_FRAME: usize = 1024;
+
+/// The next bundle for a space: pending changes, sealed, oldest first, within `limits`. `None`
+/// when nothing is pending, and always for [`Space::Local`], which has no server. Without a
+/// receipt the same changes come again next time; the relay recognises them by hash.
+///
+/// A change that is too large holds back its document only. The others are sent first; then the
+/// error names every change that is stuck, on every call until it is discarded.
 ///
 /// # Errors
-/// When the store fails.
+/// [`BundleError::TooLarge`] when only changes that are too large (and later ones of the same
+/// documents) are left; when the store fails.
 pub fn next_bundle(
     store: &impl OutboxStore,
     space: &Space,
-    max: usize,
+    limits: &BundleLimits,
     seal: &impl Seal,
     id: BundleId,
-) -> Result<Option<Bundle>, StoreError> {
-    let changes = store.pending(space, max.min(Bundle::MAX))?;
-    if changes.is_empty() {
+) -> Result<Option<Bundle>, BundleError> {
+    let most = limits.changes.min(Bundle::MAX);
+    if *space == Space::Local || most == 0 {
         return Ok(None);
     }
-    let changes = changes
-        .into_iter()
-        .map(|c| SealedChange {
-            bytes: seal.seal(space, &c.bytes),
-            ..c
-        })
-        .collect();
+    let room = limits.body_bytes.saturating_sub(BUNDLE_FRAME);
+    let mut size = 0usize;
+    let mut changes: Vec<SealedChange> = Vec::new();
+    let mut stuck: HashMap<DocumentId, TooLarge> = HashMap::new();
+    let mut read = 0;
+    let mut ask = FIRST_READ.min(most);
+    'fill: loop {
+        let pending = store.pending(space, ask)?;
+        let found = pending.len();
+        for change in pending.into_iter().skip(read) {
+            if stuck.contains_key(&change.document) {
+                continue;
+            }
+            let sealed = SealedChange {
+                bytes: seal.seal(space, &change.bytes),
+                ..change
+            };
+            let wire = sealed.wire_len();
+            if sealed.bytes.len() > limits.change_bytes || wire > room {
+                stuck.insert(
+                    sealed.document,
+                    TooLarge {
+                        document: sealed.document,
+                        hash: sealed.hash,
+                        bytes: sealed.bytes.len(),
+                    },
+                );
+                continue;
+            }
+            if size + wire > room {
+                break 'fill;
+            }
+            size += wire;
+            changes.push(sealed);
+            if changes.len() == most {
+                break 'fill;
+            }
+        }
+        if found < ask {
+            break;
+        }
+        read = found;
+        ask = ask.saturating_mul(2);
+    }
+    if changes.is_empty() {
+        if stuck.is_empty() {
+            return Ok(None);
+        }
+        let mut stuck: Vec<TooLarge> = stuck.into_values().collect();
+        stuck.sort_by_key(|t| t.document);
+        return Err(BundleError::TooLarge(stuck));
+    }
     Ok(Some(Bundle {
         id,
         space: space.clone(),
@@ -144,24 +222,35 @@ pub fn record_pulled(
     pulled: &Pulled,
     at: Timestamp,
 ) -> Result<Cursor, StoreError> {
-    let current = store.cursor(&pulled.space)?;
-    if pulled.next > current {
-        store.record_cursor(&pulled.space, pulled.next, at)?;
-        return Ok(pulled.next);
+    advance(store, &pulled.space, pulled.next, at)
+}
+
+/// Record `next` as the cursor of the space unless the recorded one is as new; returns the one
+/// that counts.
+pub(crate) fn advance(
+    store: &mut impl OutboxStore,
+    space: &Space,
+    next: Cursor,
+    at: Timestamp,
+) -> Result<Cursor, StoreError> {
+    let current = store.cursor(space)?;
+    if next > current {
+        store.record_cursor(space, next, at)?;
+        return Ok(next);
     }
     Ok(current)
 }
 
 /// In-memory outbox for tests. Keeps every record like an append-only table and logs each
 /// write call, so tests can prove that a sync only appends.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MemoryOutbox {
     changes: Vec<(Space, SealedChange)>,
-    known: HashSet<ChangeHash>,
+    known: HashSet<(Space, ChangeHash)>,
     receipts: Vec<Receipt>,
-    answered: HashSet<ChangeHash>,
+    answered: HashSet<(Space, ChangeHash)>,
     discards: Vec<Discard>,
-    discarded: HashSet<ChangeHash>,
+    discarded: HashSet<(Space, ChangeHash)>,
     cursors: Vec<(Space, Cursor)>,
     writes: Vec<&'static str>,
 }
@@ -200,7 +289,7 @@ impl OutboxStore for MemoryOutbox {
         _at: Timestamp,
     ) -> Result<(), StoreError> {
         self.writes.push("record_change");
-        if self.known.insert(change.hash) {
+        if self.known.insert((space.clone(), change.hash)) {
             self.changes.push((space.clone(), change.clone()));
         }
         Ok(())
@@ -208,14 +297,20 @@ impl OutboxStore for MemoryOutbox {
 
     fn record_receipt(&mut self, receipt: &Receipt) -> Result<(), StoreError> {
         self.writes.push("record_receipt");
-        self.answered.extend(receipt.hashes());
+        self.answered.extend(
+            receipt
+                .hashes()
+                .into_iter()
+                .map(|h| (receipt.space.clone(), h)),
+        );
         self.receipts.push(receipt.clone());
         Ok(())
     }
 
     fn record_discard(&mut self, discard: &Discard) -> Result<(), StoreError> {
         self.writes.push("record_discard");
-        self.discarded.extend(discard.hashes.iter().copied());
+        self.discarded
+            .extend(discard.hashes.iter().map(|h| (discard.space.clone(), *h)));
         self.discards.push(discard.clone());
         Ok(())
     }
@@ -236,15 +331,21 @@ impl OutboxStore for MemoryOutbox {
             .changes
             .iter()
             .filter(|(s, c)| {
-                s == space && !self.answered.contains(&c.hash) && !self.discarded.contains(&c.hash)
+                let key = (s.clone(), c.hash);
+                s == space && !self.answered.contains(&key) && !self.discarded.contains(&key)
             })
             .take(max)
             .map(|(_, c)| c.clone())
             .collect())
     }
 
-    fn is_acknowledged(&self, hash: &ChangeHash) -> Result<bool, StoreError> {
-        Ok(self.answered.contains(hash))
+    fn is_acknowledged(&self, space: &Space, hash: &ChangeHash) -> Result<bool, StoreError> {
+        Ok(self.answered.contains(&(space.clone(), *hash)))
+    }
+
+    fn was_synced(&self, space: &Space) -> Result<bool, StoreError> {
+        Ok(self.receipts.iter().any(|r| &r.space == space)
+            || self.cursors.iter().any(|(s, _)| s == space))
     }
 
     fn cursor(&self, space: &Space) -> Result<Cursor, StoreError> {

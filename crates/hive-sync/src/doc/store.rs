@@ -26,6 +26,15 @@ pub struct StoredDoc {
     pub bytes: Vec<u8>,
 }
 
+/// The records of the space `local` were taken over by a Personal space. Written once per device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adoption {
+    /// The space that has them now.
+    pub to: Space,
+    /// When (device time, display only).
+    pub at: Timestamp,
+}
+
 /// Documents of one device. Implemented by `RustyMail` (`SQLite`) and the server (Postgres).
 pub trait DocStore {
     /// Load a document.
@@ -64,14 +73,40 @@ pub trait DocStore {
     /// # Errors
     /// When the store fails.
     fn documents(&self, space: &Space) -> Result<Vec<DocumentId>, StoreError>;
+
+    /// Run `work` as one transaction over everything this store holds, outbox included: when it
+    /// fails (or the process dies), nothing of it remains. In SQL a transaction, or a savepoint
+    /// inside the caller's one.
+    ///
+    /// # Errors
+    /// What `work` returned, or when the store fails to begin or commit.
+    fn atomically<R, E: From<StoreError>>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<R, E>,
+    ) -> Result<R, E>
+    where
+        Self: Sized;
+
+    /// Append that `local` was taken over .
+    ///
+    /// # Errors
+    /// When the store fails.
+    fn record_adoption(&mut self, adoption: &Adoption) -> Result<(), StoreError>;
+
+    /// The recorded adoption, if there was one.
+    ///
+    /// # Errors
+    /// When the store fails.
+    fn adoption(&self) -> Result<Option<Adoption>, StoreError>;
 }
 
 /// In-memory documents and outbox, for tests.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MemoryStore {
     outbox: MemoryOutbox,
     docs: BTreeMap<DocumentId, StoredDoc>,
     held: HashMap<DocumentId, Vec<Vec<u8>>>,
+    adoption: Option<Adoption>,
 }
 
 impl MemoryStore {
@@ -124,6 +159,27 @@ impl DocStore for MemoryStore {
             .map(|(id, _)| *id)
             .collect())
     }
+
+    fn atomically<R, E: From<StoreError>>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<R, E>,
+    ) -> Result<R, E> {
+        let before = self.clone();
+        let result = work(self);
+        if result.is_err() {
+            *self = before;
+        }
+        result
+    }
+
+    fn record_adoption(&mut self, adoption: &Adoption) -> Result<(), StoreError> {
+        self.adoption = Some(adoption.clone());
+        Ok(())
+    }
+
+    fn adoption(&self) -> Result<Option<Adoption>, StoreError> {
+        Ok(self.adoption.clone())
+    }
 }
 
 impl OutboxStore for MemoryStore {
@@ -157,8 +213,12 @@ impl OutboxStore for MemoryStore {
         self.outbox.pending(space, max)
     }
 
-    fn is_acknowledged(&self, hash: &ChangeHash) -> Result<bool, StoreError> {
-        self.outbox.is_acknowledged(hash)
+    fn is_acknowledged(&self, space: &Space, hash: &ChangeHash) -> Result<bool, StoreError> {
+        self.outbox.is_acknowledged(space, hash)
+    }
+
+    fn was_synced(&self, space: &Space) -> Result<bool, StoreError> {
+        self.outbox.was_synced(space)
     }
 
     fn cursor(&self, space: &Space) -> Result<Cursor, StoreError> {

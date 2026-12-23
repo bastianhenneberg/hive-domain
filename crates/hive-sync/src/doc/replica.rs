@@ -6,12 +6,14 @@ use automerge::transaction::{CommitOptions, Transactable};
 use automerge::{ActorId, AutoCommit, Change, ObjType, PatchAction, Prop, ROOT, ReadDoc};
 use jiff::Timestamp;
 
+use super::format::{Origin, origin};
 use super::store::{DocStore, StoredDoc};
 use super::value::{Actor, DocView, Edit, Value};
 use super::{FORMAT, KIND_FIELD, SCHEMA_FIELD};
 use crate::envelope::{
-    self, Bundle, BundleId, ChangeHash, Cursor, Discard, DocumentId, OutboxStore, Pulled, Receipt,
-    Rejection, Seal, SealError, SealedChange, Space, StoreError,
+    self, Bootstrap, Bundle, BundleError, BundleId, BundleLimits, ChangeHash, Cursor, Discard,
+    DocumentId, OutboxStore, Pulled, Receipt, Rejection, Seal, SealError, SealedChange, Space,
+    StoreError,
 };
 
 /// Failure of a replica operation.
@@ -38,9 +40,24 @@ pub enum SyncError {
     /// Document or change bytes are not readable (format guard).
     #[error("unreadable document data: {0}")]
     Format(String),
+    /// The next change (or a snapshot) was written by a newer app. Nothing was applied and the
+    /// cursor stays before it: after an update of the app the same pull goes through.
+    #[error("needs a newer app: {0}")]
+    NewerFormat(HeldBack),
+    /// The edit makes a change no server takes ([`MAX_PLAIN_CHANGE`]); nothing was written.
+    #[error("the change of document {document} is too large ({bytes} bytes)")]
+    ChangeTooLarge {
+        /// The document.
+        document: DocumentId,
+        /// Bytes of the change.
+        bytes: usize,
+    },
 }
 
-fn format_err(e: impl std::fmt::Display) -> SyncError {
+/// Most plain bytes of one local change: what a server takes, less room for the seal.
+pub const MAX_PLAIN_CHANGE: usize = SealedChange::MAX_BYTES - 4096;
+
+pub(super) fn format_err(e: impl std::fmt::Display) -> SyncError {
     SyncError::Format(e.to_string())
 }
 
@@ -60,6 +77,27 @@ pub struct DocChange {
     pub conflicted: Vec<String>,
 }
 
+/// Something a newer app wrote that this version must not skip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldBack {
+    /// The document.
+    pub document: DocumentId,
+    /// The format that wrote it.
+    pub format: String,
+    /// Position of the change (of a snapshot: up to where it covers the space).
+    pub cursor: Cursor,
+}
+
+impl std::fmt::Display for HeldBack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "document {} at cursor {} is in format {:?}",
+            self.document, self.cursor.0, self.format
+        )
+    }
+}
+
 /// Result of applying a pull.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Applied {
@@ -68,6 +106,12 @@ pub struct Applied {
     /// Documents the relay deleted for good; removed from this device, their unsent changes
     /// discarded.
     pub purged: Vec<DocumentId>,
+    /// Changes of other participants in formats that are not Automerge, counted by format. The
+    /// cursor moved past them.
+    pub skipped: BTreeMap<String, usize>,
+    /// The change of a newer app the pull stopped at; everything before it is applied. The next
+    /// pull starts there and fails with [`SyncError::NewerFormat`] until the app is updated.
+    pub held_back: Option<HeldBack>,
     /// The recorded pull cursor.
     pub cursor: Cursor,
 }
@@ -75,13 +119,23 @@ pub struct Applied {
 /// One device with its store and seal.
 #[derive(Debug)]
 pub struct Replica<S, L> {
-    store: S,
+    pub(super) store: S,
     seal: L,
-    actors: HashMap<Space, Actor>,
+    pub(super) actors: HashMap<Space, Actor>,
 }
 
 fn to_hash(h: automerge::ChangeHash) -> ChangeHash {
     ChangeHash(h.0)
+}
+
+/// A change as it goes into the outbox.
+pub(super) fn outgoing(document: DocumentId, change: &Change) -> SealedChange {
+    SealedChange {
+        document,
+        hash: to_hash(change.hash()),
+        format: FORMAT.to_owned(),
+        bytes: change.raw_bytes().to_vec(),
+    }
 }
 
 fn sorted_heads(doc: &mut AutoCommit) -> Vec<ChangeHash> {
@@ -97,7 +151,7 @@ fn sorted_heads(doc: &mut AutoCommit) -> Vec<ChangeHash> {
     deprecated,
     reason = "actor chosen by the caller; Automerge's automatic actors would need its own randomness"
 )]
-fn with_actor(doc: AutoCommit, actor: Actor) -> Result<AutoCommit, SyncError> {
+pub(super) fn with_actor(doc: AutoCommit, actor: Actor) -> Result<AutoCommit, SyncError> {
     doc.with_actor(ActorId::from(actor.0.to_vec()))
         .map_err(format_err)
 }
@@ -116,8 +170,31 @@ fn read_int(doc: &AutoCommit, field: &str) -> Option<i64> {
     }
 }
 
+/// Load a document with the actor it is written with.
+pub(super) fn load(
+    store: &impl DocStore,
+    id: DocumentId,
+) -> Result<(StoredDoc, AutoCommit), SyncError> {
+    let stored = store.load(id)?.ok_or(SyncError::NotFound(id))?;
+    let doc = with_actor(
+        AutoCommit::load(&stored.bytes).map_err(format_err)?,
+        stored.actor,
+    )?;
+    Ok((stored, doc))
+}
+
+pub(super) fn view_of(id: DocumentId, space: &Space, mut doc: AutoCommit) -> DocView {
+    let heads = sorted_heads(&mut doc);
+    DocView {
+        id,
+        space: space.clone(),
+        doc,
+        heads,
+    }
+}
+
 /// Apply edits; returns whether anything was written.
-fn apply_edits(doc: &mut AutoCommit, edits: &[Edit]) -> Result<bool, SyncError> {
+pub(super) fn apply_edits(doc: &mut AutoCommit, edits: &[Edit]) -> Result<bool, SyncError> {
     let mut wrote = false;
     for edit in edits {
         match edit {
@@ -223,12 +300,7 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
     }
 
     fn load(&self, id: DocumentId) -> Result<(StoredDoc, AutoCommit), SyncError> {
-        let stored = self.store.load(id)?.ok_or(SyncError::NotFound(id))?;
-        let doc = with_actor(
-            AutoCommit::load(&stored.bytes).map_err(format_err)?,
-            stored.actor,
-        )?;
-        Ok((stored, doc))
+        load(&self.store, id)
     }
 
     /// Whether the document exists on this device.
@@ -261,12 +333,14 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
             .get_last_local_change()
             .ok_or_else(|| SyncError::Format("no local change after commit".into()))?;
         let hash = to_hash(change.hash());
-        let sealed = SealedChange {
-            document: id,
-            hash,
-            format: FORMAT.to_owned(),
-            bytes: change.raw_bytes().to_vec(),
-        };
+        let bytes = change.raw_bytes().len();
+        if bytes > MAX_PLAIN_CHANGE {
+            return Err(SyncError::ChangeTooLarge {
+                document: id,
+                bytes,
+            });
+        }
+        let sealed = outgoing(id, &change);
         self.store.record_change(&stored.space, &sealed, at)?;
         stored.bytes = doc.save();
         self.store.save(id, &stored)?;
@@ -328,14 +402,8 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
     /// # Errors
     /// [`SyncError::NotFound`], store errors.
     pub fn view(&self, id: DocumentId) -> Result<DocView, SyncError> {
-        let (stored, mut doc) = self.load(id)?;
-        let heads = sorted_heads(&mut doc);
-        Ok(DocView {
-            id,
-            space: stored.space,
-            doc,
-            heads,
-        })
+        let (stored, doc) = self.load(id)?;
+        Ok(view_of(id, &stored.space, doc))
     }
 
     /// Read a document as it was at the given heads (e.g. the heads written into an export),
@@ -347,33 +415,21 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
         let (stored, mut doc) = self.load(id)?;
         let at: Vec<automerge::ChangeHash> =
             heads.iter().map(|h| automerge::ChangeHash(h.0)).collect();
-        let mut past = doc.fork_at(at).map_err(format_err)?;
-        let heads = sorted_heads(&mut past);
-        Ok(DocView {
-            id,
-            space: stored.space,
-            doc: past,
-            heads,
-        })
+        let past = doc.fork_at(at).map_err(format_err)?;
+        Ok(view_of(id, &stored.space, past))
     }
 
-    /// The next bundle of pending changes for a space (sealed).
+    /// The next bundle of pending changes for a space (sealed); see [`envelope::next_bundle`].
     ///
     /// # Errors
-    /// Store errors.
+    /// [`BundleError::TooLarge`] when only changes too large to send are left; store errors.
     pub fn next_bundle(
         &self,
         space: &Space,
-        max: usize,
+        limits: &BundleLimits,
         id: BundleId,
-    ) -> Result<Option<Bundle>, SyncError> {
-        Ok(envelope::next_bundle(
-            &self.store,
-            space,
-            max,
-            &self.seal,
-            id,
-        )?)
+    ) -> Result<Option<Bundle>, BundleError> {
+        envelope::next_bundle(&self.store, space, limits, &self.seal, id)
     }
 
     /// Record the relay's receipt; returns rejections (Teams) to hand to [`Replica::discard_local`].
@@ -395,17 +451,54 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
     /// Apply changes pulled from the relay, then record the cursor. Changes may come in any
     /// order and more than once; changes whose predecessors are missing are held, not dropped.
     ///
+    /// Changes that are not Automerge belong to other participants of the space: they are
+    /// skipped unopened and counted in [`Applied::skipped`]. A change of a newer Automerge is
+    /// not skipped, this device would lose it: the pull is applied up to there
+    /// ([`Applied::held_back`]).
+    ///
     /// # Errors
-    /// Seal, format and store errors; then the cursor is not advanced.
+    /// [`SyncError::NewerFormat`] when nothing comes before such a change, so a loop over
+    /// [`Pulled::more`] ends; seal, format and store errors. Then the cursor is not advanced.
     pub fn apply(&mut self, pulled: &Pulled, at: Timestamp) -> Result<Applied, SyncError> {
-        let opened = envelope::open_pulled(pulled, &self.seal)?;
-        let purged: BTreeSet<DocumentId> = pulled.purged.iter().map(|t| t.document).collect();
+        let space = &pulled.space;
+        let deleted: BTreeSet<DocumentId> = pulled.purged.iter().map(|t| t.document).collect();
+        let held_back = pulled
+            .changes
+            .iter()
+            .filter(|c| !deleted.contains(&c.change.document))
+            .filter(|c| origin(&c.change.format) == Origin::Newer)
+            .min_by_key(|c| c.cursor)
+            .map(|c| HeldBack {
+                document: c.change.document,
+                format: c.change.format.clone(),
+                cursor: c.cursor,
+            });
+        let next = held_back.as_ref().map_or(pulled.next, |h| {
+            Cursor(h.cursor.0.saturating_sub(1)).min(pulled.next)
+        });
+        if let Some(h) = &held_back
+            && next <= self.store.cursor(space)?
+        {
+            return Err(SyncError::NewerFormat(h.clone()));
+        }
+        let in_reach = |cursor: Cursor| held_back.as_ref().is_none_or(|h| cursor < h.cursor);
+        let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
         let mut by_doc: BTreeMap<DocumentId, Vec<Vec<u8>>> = BTreeMap::new();
-        for c in opened {
-            if !purged.contains(&c.document) {
-                by_doc.entry(c.document).or_default().push(c.bytes);
+        for c in pulled.changes.iter().filter(|c| in_reach(c.cursor)) {
+            let change = &c.change;
+            if origin(&change.format) == Origin::Foreign {
+                *skipped.entry(change.format.clone()).or_default() += 1;
+            } else if !deleted.contains(&change.document) {
+                let plain = self.seal.open(space, &change.bytes)?;
+                by_doc.entry(change.document).or_default().push(plain);
             }
         }
+        let purged: BTreeSet<DocumentId> = pulled
+            .purged
+            .iter()
+            .filter(|t| in_reach(t.cursor))
+            .map(|t| t.document)
+            .collect();
         let mut documents = Vec::new();
         for (id, bytes) in by_doc {
             let changes = bytes
@@ -426,6 +519,7 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
                     .collect();
                 if !hashes.is_empty() {
                     self.store.record_discard(&Discard {
+                        space: pulled.space.clone(),
                         document: id,
                         hashes,
                         at,
@@ -434,10 +528,12 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
                 self.store.forget(id)?;
             }
         }
-        let cursor = envelope::record_pulled(&mut self.store, pulled, at)?;
+        let cursor = envelope::advance(&mut self.store, space, next, at)?;
         Ok(Applied {
             documents,
             purged: purged.into_iter().collect(),
+            skipped,
+            held_back,
             cursor,
         })
     }
@@ -522,7 +618,45 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
         Ok(self.seal.seal(&stored.space, &doc.save()))
     }
 
-    /// Merge a sealed snapshot into the local document (or create it).
+    /// Apply the snapshots a new device starts from; snapshots of other participants are skipped
+    /// and counted. No cursor is recorded: pull from [`Bootstrap::resume`] afterwards and
+    /// [`Replica::apply`] that.
+    ///
+    /// # Errors
+    /// [`SyncError::NewerFormat`] when a newer app wrote one of them: nothing is applied then, a
+    /// device that starts now needs the newer app. Seal, format and store errors.
+    pub fn apply_bootstrap(&mut self, boot: &Bootstrap) -> Result<Applied, SyncError> {
+        if let Some(s) = boot
+            .snapshots
+            .iter()
+            .find(|s| origin(&s.format) == Origin::Newer)
+        {
+            return Err(SyncError::NewerFormat(HeldBack {
+                document: s.document,
+                format: s.format.clone(),
+                cursor: s.up_to,
+            }));
+        }
+        let mut documents = Vec::new();
+        let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
+        for s in &boot.snapshots {
+            if origin(&s.format) == Origin::Foreign {
+                *skipped.entry(s.format.clone()).or_default() += 1;
+            } else {
+                documents.extend(self.apply_snapshot(&boot.space, s.document, &s.bytes)?);
+            }
+        }
+        Ok(Applied {
+            documents,
+            purged: Vec::new(),
+            skipped,
+            held_back: None,
+            cursor: self.store.cursor(&boot.space)?,
+        })
+    }
+
+    /// Merge a sealed snapshot of our own format into the local document (or create it). For
+    /// snapshots from a relay use [`Replica::apply_bootstrap`], which checks their format.
     ///
     /// # Errors
     /// Seal, format and store errors.
@@ -554,14 +688,8 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
     ) -> Result<Vec<String>, SyncError> {
         let local = self.view(id)?;
         let plain = self.seal.open(local.space(), server_snapshot)?;
-        let mut server = with_actor(AutoCommit::load(&plain).map_err(format_err)?, fresh_actor)?;
-        let heads = sorted_heads(&mut server);
-        let server_view = DocView {
-            id,
-            space: local.space().clone(),
-            doc: server,
-            heads,
-        };
+        let server = with_actor(AutoCommit::load(&plain).map_err(format_err)?, fresh_actor)?;
+        let server_view = view_of(id, local.space(), server);
         let mut fields: BTreeSet<String> = local.fields().into_iter().collect();
         fields.extend(server_view.fields());
         let differing: Vec<String> = fields
@@ -576,6 +704,7 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
             .map(|c| c.hash)
             .collect();
         self.store.record_discard(&Discard {
+            space: local.space().clone(),
             document: id,
             hashes,
             at,

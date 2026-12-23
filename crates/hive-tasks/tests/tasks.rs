@@ -7,7 +7,8 @@ use std::path::PathBuf;
 
 use hive_sync::doc::{Actor, DocChange, Edit, MemoryStore, Replica, Value};
 use hive_sync::envelope::{
-    BundleId, DeviceId, DocumentId, MemoryRelay, Relay, Remote, Seal, SealError, Space,
+    BundleId, BundleLimits, DeviceId, DocumentId, MemoryRelay, Relay, Remote, Seal, SealError,
+    Space,
 };
 use hive_tasks::{
     Due, HintField, NewList, NewTask, TaskPatch, apply_vtodo, conflict_hints, create_list,
@@ -98,7 +99,11 @@ impl Pair {
         };
         self.round += 1;
         while let Some(b) = d
-            .next_bundle(&space(), 500, BundleId::new(at(900), [self.round; 10]))
+            .next_bundle(
+                &space(),
+                &BundleLimits::default(),
+                BundleId::new(at(900), [self.round; 10]),
+            )
             .unwrap()
         {
             let receipt =
