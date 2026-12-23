@@ -1,10 +1,12 @@
 //! One Automerge document per record. Automerge stays inside this module.
 
+mod adopt;
 mod format;
 mod replica;
 mod store;
 mod value;
 
+pub use adopt::{AdoptError, Adopted, KeepIds, Rekey, RekeyError};
 pub use replica::{Applied, DocChange, HeldBack, MAX_PLAIN_CHANGE, Replica, SyncError};
 pub use store::{Adoption, DocStore, MemoryStore, StoredDoc};
 pub use value::{Actor, DocView, Edit, Value};

@@ -24,3 +24,8 @@ pub use vtodo::{VTodo, apply_vtodo, from_vtodo, to_vtodo};
 /// Schema major of task and list documents written by this version. A document with a higher
 /// major is shown read-only ("please update").
 pub const SCHEMA_MAJOR: i64 = 1;
+
+/// This crate's part in [`Replica::adopt_local`](hive_sync::doc::Replica::adopt_local): all ids
+/// are random, so nothing changes.
+pub const REKEY: hive_sync::doc::KeepIds =
+    hive_sync::doc::KeepIds(&[fields::KIND_TASK, fields::KIND_LIST]);

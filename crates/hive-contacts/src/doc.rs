@@ -262,7 +262,11 @@ pub fn read_contact(view: &DocView) -> Result<ContactDoc, ContactError> {
             .map_or_else(|| value.unwrap_or(Value::Unsupported), Value::Str);
         doc.extra.insert(field, v);
     }
-    doc.observed = observed.into_values().collect();
+    // An observation without any value was moved to another account key (see `ContactRekey`).
+    doc.observed = observed
+        .into_values()
+        .filter(|o| o.sent != 0 || o.received != 0 || o.last.is_some() || o.name.is_some())
+        .collect();
     doc.phonebook = phonebook.into_values().collect();
     Ok(doc)
 }

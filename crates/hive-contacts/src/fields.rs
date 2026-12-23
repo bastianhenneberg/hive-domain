@@ -39,6 +39,8 @@ pub const FIXED: &[&str] = &[
     MANUAL_NOTE,
 ];
 
+/// First part of an observation key.
+pub const OBS: &str = "obs";
 /// Parts of an observation key.
 pub const OBS_PARTS: &[&str] = &["sent", "received", "last", "name"];
 /// Parts of an address-book source key.
@@ -93,5 +95,5 @@ pub fn pb(device: &str, part: &str) -> String {
 }
 
 pub fn obs(account: &str, device: &str, part: &str) -> String {
-    format!("obs/{account}/{device}/{part}")
+    format!("{OBS}/{account}/{device}/{part}")
 }

@@ -17,8 +17,8 @@ use hive_calendar::{
     load_calendar, load_event, parse_ics, restore_calendar, restore_event, set_attendee, to_ics,
     update_calendar, update_event, update_occurrence,
 };
-use hive_sync::doc::{Edit, Value};
-use hive_sync::envelope::Seal;
+use hive_sync::doc::{Actor, Edit, MemoryStore, Replica, Value};
+use hive_sync::envelope::{Seal, Space};
 use jiff::civil::date;
 
 fn key(s: &str) -> OccurrenceKey {
@@ -414,4 +414,21 @@ fn format_guard_calendar_fixture() {
     );
     assert_eq!(c.color, Some(CalendarColor([0x33, 0x66, 0x99])));
     assert_eq!((c.deleted_at, c.space), (None, space()));
+}
+
+/// Calendars and events made before there was a server move into the Personal space as they are.
+#[test]
+fn records_made_without_a_server_join_the_space() {
+    let mut d = Replica::new(MemoryStore::new(), XorSeal).with_actor(Space::Local, Actor([1; 16]));
+    let mut own = calendar(PRIVATE, "privat");
+    own.space = Space::Local;
+    create_calendar(&mut d, &own, at(1)).unwrap();
+    let mut event = jour_fixe();
+    event.space = Space::Local;
+    create_event(&mut d, &event, at(2)).unwrap();
+    let adopted = d
+        .adopt_local(&space(), Actor([2; 16]), &[&hive_calendar::REKEY], at(3))
+        .unwrap();
+    assert_eq!((adopted.documents, adopted.moved.len()), (2, 0));
+    assert_eq!(load_event(&d, event.id).unwrap().space, space());
 }

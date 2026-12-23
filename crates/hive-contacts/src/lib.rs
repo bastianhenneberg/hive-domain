@@ -26,6 +26,7 @@ mod error;
 mod fields;
 mod key;
 mod phonebook;
+mod rekey;
 mod vcard;
 mod write;
 
@@ -41,6 +42,7 @@ pub use error::ContactError;
 pub use fields::{CardField, KIND_CONTACT};
 pub use key::{AccountKey, IdKey, InvalidTag, Tag, account_key, address_id};
 pub use phonebook::{DELETED_BY_PHONEBOOK, PhonebookEntry, PhonebookReport, sync_phonebook};
+pub use rekey::ContactRekey;
 pub use vcard::{
     MAX_VCARD_BYTES, VCard, VCardEmail, VCardError, VCardReport, apply_vcard, escape, parse_vcard,
     split_structured, structured, to_vcard, unescape,

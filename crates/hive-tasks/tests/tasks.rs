@@ -799,3 +799,32 @@ fn format_guard_list_fixture() {
     assert_eq!((list.deleted_at, list.deleted_by), (None, None));
     assert_eq!(list.space, space());
 }
+
+/// Lists and tasks made before there was a server move into the Personal space as they are.
+#[test]
+fn records_made_without_a_server_join_the_space() {
+    let mut d = Replica::new(MemoryStore::new(), XorSeal).with_actor(Space::Local, Actor([1; 16]));
+    let list = NewList {
+        id: id(1),
+        space: Space::Local,
+        name: "privat".into(),
+        sort_key: "a".into(),
+    };
+    create_list(&mut d, &list, at(1)).unwrap();
+    let task = NewTask {
+        id: id(2),
+        space: Space::Local,
+        list_id: id(1),
+        sort_key: "a".into(),
+        title: "Milch".into(),
+        notes: String::new(),
+        due: None,
+    };
+    create_task(&mut d, &task, at(2)).unwrap();
+    let adopted = d
+        .adopt_local(&space(), Actor([2; 16]), &[&hive_tasks::REKEY], at(3))
+        .unwrap();
+    assert_eq!((adopted.documents, adopted.moved.len()), (2, 0));
+    let task = load_task(&d, id(2)).unwrap();
+    assert_eq!((task.space, task.list_id), (space(), Some(id(1))));
+}

@@ -87,7 +87,7 @@ pub trait DocStore {
     where
         Self: Sized;
 
-    /// Append that `local` was taken over .
+    /// Append that `local` was taken over ([`Replica::adopt_local`](super::Replica::adopt_local)).
     ///
     /// # Errors
     /// When the store fails.
