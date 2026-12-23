@@ -6,8 +6,8 @@ use hive_sync::doc::{DocStore, DocView, Edit, Replica, SyncError, Value};
 use hive_sync::envelope::{ChangeHash, DocumentId, OutboxStore, Seal, Space};
 use jiff::Timestamp;
 
+use crate::Due;
 use crate::SCHEMA_MAJOR;
-use crate::due::Due;
 use crate::fields::{
     CREATED_AT, DELETED_AT, DELETED_BY, DONE, DUE, ICAL_EXTRA, KIND_TASK, LIST_ID, NOTES, SORT_KEY,
     TASK_FIELDS, TITLE, UPDATED_AT,
@@ -28,6 +28,9 @@ pub enum TaskError {
     /// Invalid input (e.g. an iCalendar text).
     #[error("invalid: {0}")]
     Invalid(String),
+    /// The due date cannot be stored (e.g. an empty zone name), so it could not be read back.
+    #[error("invalid due date: {0}")]
+    InvalidDue(#[from] hive_time::TimeError),
 }
 
 /// A task as read from its document.
@@ -235,12 +238,15 @@ pub(crate) fn write<S: DocStore + OutboxStore, L: Seal>(
 /// Create a task.
 ///
 /// # Errors
-/// Sync errors (e.g. the id exists).
+/// [`TaskError::InvalidDue`], sync errors (e.g. the id exists).
 pub fn create_task<S: DocStore + OutboxStore, L: Seal>(
     replica: &mut Replica<S, L>,
     task: &NewTask,
     at: Timestamp,
 ) -> Result<ChangeHash, TaskError> {
+    if let Some(d) = &task.due {
+        d.check()?;
+    }
     let edits = [
         Edit::set(TITLE, Value::Str(task.title.clone())),
         Edit::text(NOTES, task.notes.clone()),
@@ -270,7 +276,7 @@ pub fn load_task<S: DocStore + OutboxStore, L: Seal>(
 /// Change a task. `None` when nothing differs.
 ///
 /// # Errors
-/// [`TaskError::ReadOnly`], sync errors.
+/// [`TaskError::ReadOnly`], [`TaskError::InvalidDue`], sync errors.
 pub fn update_task<S: DocStore + OutboxStore, L: Seal>(
     replica: &mut Replica<S, L>,
     id: DocumentId,
@@ -286,6 +292,9 @@ pub fn update_task<S: DocStore + OutboxStore, L: Seal>(
         edits.push(Edit::text(NOTES, n.clone()));
     }
     if let Some(d) = &patch.due {
+        if let Some(d) = d {
+            d.check()?;
+        }
         edits.push(Edit::set(DUE, due_value(d.as_ref())));
     }
     if let Some(d) = patch.done {

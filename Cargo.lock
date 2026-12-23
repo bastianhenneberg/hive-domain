@@ -326,7 +326,16 @@ name = "hive-tasks"
 version = "0.1.0"
 dependencies = [
  "hive-sync",
+ "hive-time",
  "icalendar",
+ "jiff",
+ "thiserror",
+]
+
+[[package]]
+name = "hive-time"
+version = "0.1.0"
+dependencies = [
  "jiff",
  "thiserror",
 ]

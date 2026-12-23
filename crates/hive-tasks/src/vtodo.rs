@@ -16,8 +16,8 @@ use hive_sync::envelope::{ChangeHash, DocumentId, OutboxStore, Seal, Space};
 use icalendar::parser::{Component, read_calendar, unfold};
 use jiff::{Timestamp, civil, tz::TimeZone};
 
+use crate::Due;
 use crate::SCHEMA_MAJOR;
-use crate::due::Due;
 use crate::fields::{
     CREATED_AT, DELETED_AT, DELETED_BY, DONE, DUE, ICAL_EXTRA, KIND_TASK, LIST_ID, NOTES, SORT_KEY,
     TASK_FIELDS, TITLE, UPDATED_AT,
@@ -128,15 +128,8 @@ pub fn to_vtodo(task: &Task) -> String {
         out.push_str(&line("DESCRIPTION", &task.notes, &[]));
     }
     if let Some(due) = &task.due {
-        let (value, is_date, tzid) = due.to_ical();
-        let mut params = Vec::new();
-        if is_date {
-            params.push(("VALUE", "DATE"));
-        }
-        if let Some(tz) = tzid {
-            params.push(("TZID", tz));
-        }
-        out.push_str(&line("DUE", &value, &params));
+        let form = due.to_ical();
+        out.push_str(&line("DUE", &form.value, &form.params()));
     }
     out.push_str(&line(
         "STATUS",

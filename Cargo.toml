@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/hive-sync", "crates/hive-tasks"]
+members = ["crates/hive-sync", "crates/hive-time", "crates/hive-tasks"]
 
 [workspace.package]
 version = "0.1.0"
@@ -10,6 +10,7 @@ publish = false
 
 [workspace.dependencies]
 hive-sync = { path = "crates/hive-sync", version = "0.1.0" }
+hive-time = { path = "crates/hive-time", version = "0.1.0" }
 # CRDT (F1). Pinned exactly: every 0.x minor breaks the API. Only hive-sync sees its types.
 automerge = { version = "=0.13.0", default-features = false }
 # Parser layer only (generic components/properties). Pulls chrono transitively; chrono never

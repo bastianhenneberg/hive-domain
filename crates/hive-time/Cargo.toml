@@ -1,0 +1,14 @@
+[package]
+name = "hive-time"
+description = "Date and time values as in iCalendar (date, floating, zoned, UTC) with a stable text form"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+jiff.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

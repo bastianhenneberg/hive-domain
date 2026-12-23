@@ -7,13 +7,13 @@
 //!
 //! No I/O, no clock: time comes as an argument.
 
-mod due;
 mod fields;
 mod list;
 mod task;
 mod vtodo;
 
-pub use due::Due;
+/// When a task is due: the shared iCalendar time value of `hive-time`, under its task name.
+pub use hive_time::TimeValue as Due;
 pub use list::{NewList, TaskList, create_list, delete_list, load_list};
 pub use task::{
     ConflictHint, HintField, NewTask, Task, TaskError, TaskPatch, conflict_hints, create_task,
