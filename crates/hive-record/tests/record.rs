@@ -96,3 +96,17 @@ fn write_skips_unchanged_and_refuses_newer_schema() {
         Err(WriteError::ReadOnly(d, 1)) if d == doc
     ));
 }
+
+#[test]
+fn text_checks_reject_control_and_format() {
+    use hive_record::text::{TextProblem, check_line, check_text, is_format};
+    for bad in ["a\u{0}b", "a\u{202E}b", "a\u{200B}b", "a\u{FEFF}"] {
+        assert_eq!(check_line(bad, 100), Err(TextProblem::Control), "{bad:?}");
+        assert_eq!(check_text(bad, 100), Err(TextProblem::Control), "{bad:?}");
+    }
+    assert_eq!(check_line("a\nb", 100), Err(TextProblem::Control));
+    assert_eq!(check_text("a\nb\tc\r\n", 100), Ok(()));
+    assert_eq!(check_line("Äöü 🐝", 5), Ok(()));
+    assert_eq!(check_line("Äöü 🐝!", 5), Err(TextProblem::TooLong));
+    assert!(is_format('\u{2066}') && !is_format('a'));
+}

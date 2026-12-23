@@ -5,8 +5,10 @@
 //!   of a newer schema major, stamping [`UPDATED_AT`].
 //! - [`ms`]/[`ts`]: timestamps as milliseconds in the document.
 //! - [`ical`]: content lines and the lossless `X-HIVE-FIELD-<NAME>` property names.
+//! - [`text`]: checks on typed text (no control or format characters, length).
 
 pub mod ical;
+pub mod text;
 
 use hive_sync::doc::{DocStore, DocView, Edit, Replica, SCHEMA_FIELD, SyncError, Value};
 use hive_sync::envelope::{ChangeHash, DocumentId, OutboxStore, Seal};

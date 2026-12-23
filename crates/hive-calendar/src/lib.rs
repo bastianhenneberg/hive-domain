@@ -22,7 +22,6 @@ mod fields;
 mod ics;
 mod key;
 mod rule;
-mod text;
 
 pub use calendar::{
     Calendar, CalendarColor, CalendarPatch, NewCalendar, create_calendar, delete_calendar,

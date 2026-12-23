@@ -15,7 +15,7 @@ use crate::fields::{
     CALENDAR_FIELDS, COLOR, CREATED_AT, DELETED_AT, DELETED_BY, KIND_CALENDAR, NAME, SORT_KEY,
     UPDATED_AT,
 };
-use crate::text::check_line;
+use hive_record::text::check_line;
 
 const NAME_MAX: usize = 200;
 

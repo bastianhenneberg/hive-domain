@@ -20,7 +20,7 @@ use crate::fields::{
 };
 use crate::key::OccurrenceKey;
 use crate::rule::RecurrenceRule;
-use crate::text::{check_line, check_text};
+use hive_record::text::{check_line, check_text};
 
 const LINE_MAX: usize = 500;
 const TEXT_MAX: usize = 100_000;

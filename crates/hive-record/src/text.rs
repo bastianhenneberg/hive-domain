@@ -1,15 +1,20 @@
-//! Checks on text a person (or a model) types.
+//! Checks on text a person (or a model) types. Shared by every record module.
 
 /// What is wrong with a text field.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TextProblem {
+pub enum TextProblem {
+    /// A control (Cc) or format (Cf) character.
     Control,
+    /// More characters than allowed.
     TooLong,
 }
 
 /// A one-line text (title, location, name): no control or format characters (Cc, Cf), at most
 /// `max` characters.
-pub(crate) fn check_line(s: &str, max: usize) -> Result<(), TextProblem> {
+///
+/// # Errors
+/// [`TextProblem`] for the first rule the text breaks.
+pub fn check_line(s: &str, max: usize) -> Result<(), TextProblem> {
     if s.chars().any(|c| c.is_control() || is_format(c)) {
         return Err(TextProblem::Control);
     }
@@ -21,7 +26,10 @@ pub(crate) fn check_line(s: &str, max: usize) -> Result<(), TextProblem> {
 
 /// A long text (description): line breaks and tabs allowed, other control and format
 /// characters not.
-pub(crate) fn check_text(s: &str, max: usize) -> Result<(), TextProblem> {
+///
+/// # Errors
+/// [`TextProblem`] for the first rule the text breaks.
+pub fn check_text(s: &str, max: usize) -> Result<(), TextProblem> {
     if s.chars()
         .any(|c| (c.is_control() && !matches!(c, '\n' | '\r' | '\t')) || is_format(c))
     {
@@ -35,7 +43,8 @@ pub(crate) fn check_text(s: &str, max: usize) -> Result<(), TextProblem> {
 
 /// Unicode general category Cf (format), the ranges that occur in practice: soft hyphen,
 /// zero-width and bidi controls, BOM, interlinear annotation, tags.
-fn is_format(c: char) -> bool {
+#[must_use]
+pub fn is_format(c: char) -> bool {
     matches!(c,
         '\u{00AD}' | '\u{0600}'..='\u{0605}' | '\u{061C}' | '\u{06DD}' | '\u{070F}' | '\u{180E}'
         | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'

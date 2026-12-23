@@ -50,10 +50,10 @@ pub enum CalendarError {
     Unsupported(&'static str),
 }
 
-pub(crate) fn text_error(field: &'static str, p: crate::text::TextProblem) -> CalendarError {
+pub(crate) fn text_error(field: &'static str, p: hive_record::text::TextProblem) -> CalendarError {
     match p {
-        crate::text::TextProblem::Control => CalendarError::ControlCharacters(field),
-        crate::text::TextProblem::TooLong => CalendarError::TooLong(field),
+        hive_record::text::TextProblem::Control => CalendarError::ControlCharacters(field),
+        hive_record::text::TextProblem::TooLong => CalendarError::TooLong(field),
     }
 }
 
