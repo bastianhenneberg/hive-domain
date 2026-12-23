@@ -19,6 +19,7 @@
 //! No I/O, no clock: time, ids and the key come as arguments.
 
 mod address;
+mod complete;
 mod directory;
 mod doc;
 mod error;
@@ -29,6 +30,7 @@ mod vcard;
 mod write;
 
 pub use address::{Address, AddressError};
+pub use complete::{Suggestion, suggest};
 pub use directory::{
     AddressRow, Contact, ContactAddress, Directory, DirectoryHint, Resolved, Shown, Source,
 };
