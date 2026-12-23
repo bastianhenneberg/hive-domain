@@ -5,19 +5,24 @@ use std::str::FromStr;
 
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use super::ids::{BundleId, DocumentId};
 
 /// Where a record belongs. Set when it is created, never changed silently.
+///
+/// Text form: `local`, `personal:<server>/<space id>`, `teams:<server>/<space id>`. The form without
+/// a space id (`personal:<server>`), written before 0.5, still reads: it names the account's
+/// [primary](SpaceId::PRIMARY) space on that server and writes back unchanged.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub enum Space {
     /// Only this device.
     Local,
-    /// Hive Mind Personal on the named server.
-    Personal(String),
-    /// A Hive Mind Teams server; the server is master there.
-    Teams(String),
+    /// A space on a Hive Mind Personal server.
+    Personal(Remote),
+    /// A space on a Hive Mind Teams server; the server is master there.
+    Teams(Remote),
 }
 
 impl Space {
@@ -26,14 +31,121 @@ impl Space {
     pub fn server_is_master(&self) -> bool {
         matches!(self, Self::Teams(_))
     }
+
+    /// The server and space id, `None` for [`Space::Local`].
+    #[must_use]
+    pub fn remote(&self) -> Option<&Remote> {
+        match self {
+            Self::Local => None,
+            Self::Personal(r) | Self::Teams(r) => Some(r),
+        }
+    }
+}
+
+/// A space on a server: which server, and which of its spaces. One server holds the spaces of
+/// many people (Personal) or teams (Teams), so the server alone does not name a space.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Remote {
+    server: ServerName,
+    id: SpaceId,
+}
+
+impl Remote {
+    /// The space `id` on `server`.
+    #[must_use]
+    pub fn new(server: ServerName, id: SpaceId) -> Self {
+        Self { server, id }
+    }
+
+    /// The account's primary space on `server` (see [`SpaceId::PRIMARY`]).
+    #[must_use]
+    pub fn primary(server: ServerName) -> Self {
+        Self::new(server, SpaceId::PRIMARY)
+    }
+
+    /// The server.
+    #[must_use]
+    pub fn server(&self) -> &ServerName {
+        &self.server
+    }
+
+    /// The space on it.
+    #[must_use]
+    pub fn id(&self) -> SpaceId {
+        self.id
+    }
+}
+
+/// Name of a server as a device knows it, e.g. `hive.example` or `hive.example:8443`: 1 to 253
+/// printable ASCII characters without `/` (it separates the space id). An international name
+/// comes as punycode (`xn--…`), so no bidirectional override or look-alike letter can hide in it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ServerName(String);
+
+impl ServerName {
+    /// Longest name (a DNS name with a port fits).
+    pub const MAX: usize = 253;
+
+    /// The name as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl FromStr for ServerName {
+    type Err = ParseError;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let valid = !s.is_empty()
+            && s.len() <= Self::MAX
+            && s.bytes().all(|b| b.is_ascii_graphic() && b != b'/');
+        if valid {
+            Ok(Self(s.to_owned()))
+        } else {
+            Err(ParseError::new("server name"))
+        }
+    }
+}
+
+impl fmt::Display for ServerName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Id of a space on its server, assigned by the server.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SpaceId(Uuid);
+
+impl SpaceId {
+    /// The account's primary space: what a device names before the server told it the id (and
+    /// what the text form before 0.5 meant). The server resolves it from who is asking.
+    pub const PRIMARY: Self = Self(Uuid::nil());
+
+    /// The raw UUID.
+    #[must_use]
+    pub fn uuid(self) -> Uuid {
+        self.0
+    }
+}
+
+impl From<Uuid> for SpaceId {
+    fn from(u: Uuid) -> Self {
+        Self(u)
+    }
 }
 
 impl fmt::Display for Space {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Local => f.write_str("local"),
-            Self::Personal(s) => write!(f, "personal:{s}"),
-            Self::Teams(s) => write!(f, "teams:{s}"),
+        let (kind, remote) = match self {
+            Self::Local => return f.write_str("local"),
+            Self::Personal(r) => ("personal", r),
+            Self::Teams(r) => ("teams", r),
+        };
+        if remote.id == SpaceId::PRIMARY {
+            write!(f, "{kind}:{}", remote.server)
+        } else {
+            write!(f, "{kind}:{}/{}", remote.server, remote.id.0)
         }
     }
 }
@@ -51,23 +163,30 @@ impl ParseError {
     }
 }
 
-fn valid_server(s: &str) -> bool {
-    !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
 impl FromStr for Space {
     type Err = ParseError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         if s == "local" {
             return Ok(Self::Local);
         }
-        let (kind, server) = s.split_once(':').ok_or(ParseError::new("space"))?;
-        if !valid_server(server) {
-            return Err(ParseError::new("space"));
-        }
+        let (kind, rest) = s.split_once(':').ok_or(ParseError::new("space"))?;
+        let remote = match rest.split_once('/') {
+            None => Remote::primary(rest.parse().map_err(|_| ParseError::new("space"))?),
+            Some((server, id)) => {
+                let id = Uuid::try_parse(id).map_err(|_| ParseError::new("space"))?;
+                if id.is_nil() {
+                    // The primary space has one text form only, the one without an id.
+                    return Err(ParseError::new("space"));
+                }
+                Remote::new(
+                    server.parse().map_err(|_| ParseError::new("space"))?,
+                    SpaceId(id),
+                )
+            }
+        };
         match kind {
-            "personal" => Ok(Self::Personal(server.to_owned())),
-            "teams" => Ok(Self::Teams(server.to_owned())),
+            "personal" => Ok(Self::Personal(remote)),
+            "teams" => Ok(Self::Teams(remote)),
             _ => Err(ParseError::new("space")),
         }
     }
@@ -169,7 +288,8 @@ pub struct SealedChange {
     /// Library version that wrote the plain bytes (e.g. `automerge-0.13.0`), so a future
     /// format break is visible instead of a silent gap.
     pub format: String,
-    /// Plain or sealed bytes.
+    /// Plain or sealed bytes. On the wire base64 (JSON) or raw bytes (binary formats).
+    #[serde(with = "super::bytes")]
     pub bytes: Vec<u8>,
 }
 
@@ -195,15 +315,67 @@ impl Bundle {
     }
 }
 
-/// The server refused the changes of one document (Teams: the request was rejected).
+/// The server refused the changes of one document.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rejection {
     /// The document.
     pub document: DocumentId,
     /// Its changes from the bundle.
     pub hashes: Vec<ChangeHash>,
-    /// Reason for display.
-    pub reason: String,
+    /// Why, as a code the app translates.
+    pub reason: RejectReason,
+}
+
+/// Why a server refused the changes of a document. On the wire a short code (`purged`,
+/// `forbidden`); any other text, such as the free text versions before 0.5 sent, reads as
+/// [`RejectReason::Other`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+#[non_exhaustive]
+pub enum RejectReason {
+    /// The document was deleted for good (trash period over); its changes are not kept.
+    Purged,
+    /// The device may not change this document (Teams: rights, archived …).
+    Forbidden,
+    /// A reason this version does not know, kept as its text.
+    Other(String),
+}
+
+impl RejectReason {
+    /// The wire code.
+    #[must_use]
+    pub fn code(&self) -> &str {
+        match self {
+            Self::Purged => "purged",
+            Self::Forbidden => "forbidden",
+            Self::Other(text) => text,
+        }
+    }
+}
+
+impl From<String> for RejectReason {
+    fn from(text: String) -> Self {
+        match text.as_str() {
+            "purged" => Self::Purged,
+            "forbidden" => Self::Forbidden,
+            _ => Self::Other(text),
+        }
+    }
+}
+
+impl From<RejectReason> for String {
+    fn from(r: RejectReason) -> Self {
+        match r {
+            RejectReason::Other(text) => text,
+            known => known.code().to_owned(),
+        }
+    }
+}
+
+impl fmt::Display for RejectReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.code())
+    }
 }
 
 /// Answer of the relay to a bundle. Stored by the device as its own record; it never changes
@@ -256,6 +428,18 @@ pub struct PulledChange {
     pub change: SealedChange,
 }
 
+/// A document deleted for good, with the cursor its tombstone got. Its changes and snapshots
+/// are gone from the relay; devices remove it too.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PulledTombstone {
+    /// Its position, in the same order as the changes.
+    pub cursor: Cursor,
+    /// The document.
+    pub document: DocumentId,
+    /// When the relay deleted it (relay time, display only).
+    pub at: Timestamp,
+}
+
 /// Answer to "changes since cursor".
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pulled {
@@ -263,10 +447,40 @@ pub struct Pulled {
     pub space: Space,
     /// Changes in cursor order.
     pub changes: Vec<PulledChange>,
+    /// Tombstones in the same cursor range, in cursor order. Absent in answers before 0.5.
+    #[serde(default)]
+    pub purged: Vec<PulledTombstone>,
     /// Ask with this next time.
     pub next: Cursor,
     /// More changes are waiting.
     pub more: bool,
+}
+
+/// The whole state of one document, made (and sealed) by a device, covering every change of its
+/// space up to `up_to`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snapshot {
+    /// The document.
+    pub document: DocumentId,
+    /// Changes of the space up to this cursor are in it.
+    pub up_to: Cursor,
+    /// Library version that wrote the plain bytes (format guard).
+    pub format: String,
+    /// Plain or sealed bytes. On the wire base64 (JSON) or raw bytes (binary formats).
+    #[serde(with = "super::bytes")]
+    pub bytes: Vec<u8>,
+}
+
+/// Where a new device starts: the latest snapshot of each document, and the cursor to pull
+/// from afterwards. Changes before `resume` are all inside the snapshots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bootstrap {
+    /// The space.
+    pub space: Space,
+    /// Latest snapshot per document that has one.
+    pub snapshots: Vec<Snapshot>,
+    /// Pull from here.
+    pub resume: Cursor,
 }
 
 /// A store failed. Wraps the error of the implementation (`SQLite`, Postgres …).

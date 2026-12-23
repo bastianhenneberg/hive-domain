@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use hive_sync::doc::{Actor, Edit, FORMAT, MemoryStore, Replica, Value};
 use hive_sync::envelope::{
     BundleId, ChangeHash, Cursor, DeviceId, DocumentId, MemoryRelay, NoSeal, OutboxStore, Pulled,
-    PulledChange, Relay, RelayStore, Seal, SealError, Space,
+    PulledChange, RejectReason, Relay, RelayStore, Remote, Seal, SealError, Snapshot, Space,
 };
 use jiff::Timestamp;
 
@@ -19,11 +19,11 @@ fn at(s: i64) -> Timestamp {
 }
 
 fn space() -> Space {
-    Space::Personal("hive.example".into())
+    Space::Personal(Remote::primary("hive.example".parse().unwrap()))
 }
 
 fn teams() -> Space {
-    Space::Teams("acme.example".into())
+    Space::Teams(Remote::primary("acme.example".parse().unwrap()))
 }
 
 fn id(n: u8) -> DocumentId {
@@ -275,6 +275,7 @@ fn blind_relay_sealed_reverse_and_duplicate_converge() {
     let scrambled = Pulled {
         space: space(),
         changes,
+        purged: Vec::new(),
         next: stored.next,
         more: false,
     };
@@ -309,6 +310,7 @@ fn missing_predecessors_are_held_then_applied() {
     let tail = Pulled {
         space: space(),
         changes: all.changes[3..].to_vec(),
+        purged: Vec::new(),
         next: Cursor::START,
         more: false,
     };
@@ -318,6 +320,7 @@ fn missing_predecessors_are_held_then_applied() {
     let head = Pulled {
         space: space(),
         changes: all.changes[..3].to_vec(),
+        purged: Vec::new(),
         next: all.next,
         more: false,
     };
@@ -358,12 +361,12 @@ fn teams_rejection_discards_local_version() {
         &DeviceId("phone".into()),
         &bundle,
         at(4),
-        |_| Some("archived".into()),
+        |_| Some(RejectReason::Forbidden),
     )
     .unwrap();
     let rejected = phone.acknowledge(&receipt).unwrap();
     assert_eq!(rejected.len(), 1);
-    assert_eq!(rejected[0].reason, "archived");
+    assert_eq!(rejected[0].reason, RejectReason::Forbidden);
     let snapshot = server.snapshot(id(1)).unwrap();
     let differing = phone
         .discard_local(id(1), &snapshot, Actor([0x22; 16]), at(5))
@@ -402,10 +405,22 @@ fn snapshot_roundtrip_same_state() {
     pull(&mut desk, &relay, &space());
     let sealed = desk.snapshot(id(1)).unwrap();
     relay
-        .append_snapshot(&space(), id(1), relay.head(&space()).unwrap(), &sealed)
+        .append_snapshot(
+            &space(),
+            &Snapshot {
+                document: id(1),
+                up_to: relay.head(&space()).unwrap(),
+                format: FORMAT.into(),
+                bytes: sealed.clone(),
+            },
+        )
         .unwrap();
     let mut fresh = device(3, XorSeal);
-    let (_, bytes) = relay.latest_snapshot(&space(), id(1)).unwrap().unwrap();
+    let bytes = relay
+        .latest_snapshot(&space(), id(1))
+        .unwrap()
+        .unwrap()
+        .bytes;
     let change = fresh
         .apply_snapshot(&space(), id(1), &bytes)
         .unwrap()
@@ -611,6 +626,7 @@ fn format_guard_fixture_loads() {
             &Pulled {
                 space: space(),
                 changes,
+                purged: Vec::new(),
                 next,
                 more: false,
             },
@@ -625,5 +641,83 @@ fn format_guard_fixture_loads() {
             .edit(doc_id, &[Edit::set("title", s("weiter"))], at(9))
             .unwrap()
             .is_some()
+    );
+}
+
+/// D1: the relay deletes a document for good; a device removes it and drops its unsent changes.
+#[test]
+fn purged_document_is_forgotten_on_the_device() {
+    let (mut desk, mut phone, mut relay) = shared(XorSeal, XorSeal);
+    phone
+        .edit(id(1), &[Edit::set("title", s("offline"))], at(20))
+        .unwrap();
+    Relay::purge(&mut relay, &space(), &[id(1)], at(21)).unwrap();
+    let pulled = Relay::since(&relay, &space(), phone.cursor(&space()).unwrap(), 100).unwrap();
+    let applied = phone.apply(&pulled, at(22)).unwrap();
+    assert_eq!(applied.purged, vec![id(1)]);
+    assert!(!phone.exists(id(1)).unwrap());
+    assert!(
+        phone
+            .next_bundle(&space(), 500, BundleId::new(at(23), [1; 10]))
+            .unwrap()
+            .is_none(),
+        "the unsent change of the purged document is discarded"
+    );
+    pull(&mut desk, &relay, &space());
+    assert!(!desk.exists(id(1)).unwrap());
+}
+
+/// D2: a new device starts from snapshots and the resume cursor, and ends where the others are.
+#[test]
+fn bootstrap_from_snapshots_converges() {
+    let (mut desk, mut phone, mut relay) = shared(XorSeal, XorSeal);
+    desk.create(
+        &space(),
+        "note",
+        1,
+        id(2),
+        &[Edit::set("title", s("Zwei"))],
+        at(30),
+    )
+    .unwrap();
+    push(&mut desk, &mut relay, "desk", &space());
+    let up_to = relay.head(&space()).unwrap();
+    Relay::put_snapshot(
+        &mut relay,
+        &space(),
+        &Snapshot {
+            document: id(1),
+            up_to,
+            format: FORMAT.into(),
+            bytes: desk.snapshot(id(1)).unwrap(),
+        },
+    )
+    .unwrap();
+    phone
+        .edit(id(1), &[Edit::set("done", Value::Bool(true))], at(31))
+        .unwrap();
+    push(&mut phone, &mut relay, "phone", &space());
+
+    let mut fresh = device(3, XorSeal);
+    let boot = Relay::bootstrap(&relay, &space()).unwrap();
+    assert!(
+        boot.resume < up_to,
+        "id(2) has no snapshot, so its change is pulled"
+    );
+    for snap in &boot.snapshots {
+        fresh
+            .apply_snapshot(&space(), snap.document, &snap.bytes)
+            .unwrap();
+    }
+    let rest = Relay::since(&relay, &space(), boot.resume, 100).unwrap();
+    fresh.apply(&rest, at(32)).unwrap();
+    pull(&mut desk, &relay, &space());
+    for n in [1, 2] {
+        let (f, d) = (fresh.view(id(n)).unwrap(), desk.view(id(n)).unwrap());
+        assert_eq!(f.heads(), d.heads(), "document {n}");
+    }
+    assert_eq!(
+        fresh.view(id(1)).unwrap().value("done"),
+        Some(Value::Bool(true))
     );
 }

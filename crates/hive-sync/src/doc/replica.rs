@@ -65,6 +65,9 @@ pub struct DocChange {
 pub struct Applied {
     /// Documents with changes, ordered by id.
     pub documents: Vec<DocChange>,
+    /// Documents the relay deleted for good; removed from this device, their unsent changes
+    /// discarded.
+    pub purged: Vec<DocumentId>,
     /// The recorded pull cursor.
     pub cursor: Cursor,
 }
@@ -392,9 +395,12 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
     /// Seal, format and store errors; then the cursor is not advanced.
     pub fn apply(&mut self, pulled: &Pulled, at: Timestamp) -> Result<Applied, SyncError> {
         let opened = envelope::open_pulled(pulled, &self.seal)?;
+        let purged: BTreeSet<DocumentId> = pulled.purged.iter().map(|t| t.document).collect();
         let mut by_doc: BTreeMap<DocumentId, Vec<Vec<u8>>> = BTreeMap::new();
         for c in opened {
-            by_doc.entry(c.document).or_default().push(c.bytes);
+            if !purged.contains(&c.document) {
+                by_doc.entry(c.document).or_default().push(c.bytes);
+            }
         }
         let mut documents = Vec::new();
         for (id, bytes) in by_doc {
@@ -406,8 +412,30 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
                 documents.push(dc);
             }
         }
+        if !purged.is_empty() {
+            let unsent = self.store.pending(&pulled.space, usize::MAX)?;
+            for &id in &purged {
+                let hashes: Vec<ChangeHash> = unsent
+                    .iter()
+                    .filter(|c| c.document == id)
+                    .map(|c| c.hash)
+                    .collect();
+                if !hashes.is_empty() {
+                    self.store.record_discard(&Discard {
+                        document: id,
+                        hashes,
+                        at,
+                    })?;
+                }
+                self.store.forget(id)?;
+            }
+        }
         let cursor = envelope::record_pulled(&mut self.store, pulled, at)?;
-        Ok(Applied { documents, cursor })
+        Ok(Applied {
+            documents,
+            purged: purged.into_iter().collect(),
+            cursor,
+        })
     }
 
     fn apply_changes(

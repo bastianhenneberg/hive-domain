@@ -12,6 +12,7 @@ default = ["doc"]
 doc = ["dep:automerge"]
 
 [dependencies]
+base64.workspace = true
 automerge = { workspace = true, optional = true }
 jiff.workspace = true
 serde.workspace = true

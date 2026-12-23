@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use hive_sync::doc::{Actor, DocChange, Edit, MemoryStore, Replica, Value};
 use hive_sync::envelope::{
-    BundleId, DeviceId, DocumentId, MemoryRelay, Relay, Seal, SealError, Space,
+    BundleId, DeviceId, DocumentId, MemoryRelay, Relay, Remote, Seal, SealError, Space,
 };
 use hive_tasks::{
     Due, HintField, NewList, NewTask, TaskPatch, apply_vtodo, conflict_hints, create_list,
@@ -35,7 +35,7 @@ fn at(s: i64) -> Timestamp {
 }
 
 fn space() -> Space {
-    Space::Personal("hive.example".into())
+    Space::Personal(Remote::primary("hive.example".parse().unwrap()))
 }
 
 fn id(n: u8) -> DocumentId {

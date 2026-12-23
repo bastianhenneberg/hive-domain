@@ -53,6 +53,12 @@ pub trait DocStore {
     /// When the store fails.
     fn held(&self, id: DocumentId) -> Result<Vec<Vec<u8>>, StoreError>;
 
+    /// Remove a document the relay deleted for good, with its held changes.
+    ///
+    /// # Errors
+    /// When the store fails.
+    fn forget(&mut self, id: DocumentId) -> Result<(), StoreError>;
+
     /// Ids of all documents of a space (to rebuild derived tables).
     ///
     /// # Errors
@@ -102,6 +108,12 @@ impl DocStore for MemoryStore {
 
     fn held(&self, id: DocumentId) -> Result<Vec<Vec<u8>>, StoreError> {
         Ok(self.held.get(&id).cloned().unwrap_or_default())
+    }
+
+    fn forget(&mut self, id: DocumentId) -> Result<(), StoreError> {
+        self.docs.remove(&id);
+        self.held.remove(&id);
+        Ok(())
     }
 
     fn documents(&self, space: &Space) -> Result<Vec<DocumentId>, StoreError> {

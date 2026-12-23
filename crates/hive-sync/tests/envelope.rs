@@ -4,8 +4,8 @@
 
 use hive_sync::envelope::{
     Bundle, BundleId, ChangeHash, Cursor, DeviceId, Discard, DocumentId, MemoryOutbox, MemoryRelay,
-    OutboxStore, Pulled, Receipt, Relay, Seal, SealError, SealedChange, Space, acknowledge,
-    next_bundle, open_pulled, record_pulled,
+    OutboxStore, Pulled, Receipt, RejectReason, Relay, Remote, Seal, SealError, SealedChange,
+    Space, acknowledge, next_bundle, open_pulled, record_pulled,
 };
 use jiff::Timestamp;
 
@@ -29,7 +29,7 @@ fn change(document: DocumentId, n: u16) -> SealedChange {
 }
 
 fn space() -> Space {
-    Space::Personal("hive.example".into())
+    Space::Personal(Remote::primary("hive.example".parse().unwrap()))
 }
 
 fn bid(n: u8) -> BundleId {
@@ -116,9 +116,12 @@ fn space_text_roundtrip() {
         ("local", Space::Local),
         (
             "personal:hive.example",
-            Space::Personal("hive.example".into()),
+            Space::Personal(Remote::primary("hive.example".parse().unwrap())),
         ),
-        ("teams:acme.example", Space::Teams("acme.example".into())),
+        (
+            "teams:acme.example",
+            Space::Teams(Remote::primary("acme.example".parse().unwrap())),
+        ),
     ] {
         assert_eq!(text.parse::<Space>().unwrap(), space);
         assert_eq!(space.to_string(), text);
@@ -126,8 +129,8 @@ fn space_text_roundtrip() {
     for bad in ["", "personal:", "teams", "work:x", "personal:a b", "Local"] {
         assert!(bad.parse::<Space>().is_err(), "{bad} must not parse");
     }
-    assert!(Space::Teams("x".into()).server_is_master());
-    assert!(!Space::Personal("x".into()).server_is_master());
+    assert!(Space::Teams(Remote::primary("x".parse().unwrap())).server_is_master());
+    assert!(!Space::Personal(Remote::primary("x".parse().unwrap())).server_is_master());
 }
 
 #[test]
@@ -166,7 +169,7 @@ fn outbox_store_never_mutates() {
         .unwrap();
     assert_eq!(resent.changes, bundle.changes);
     let receipt = Relay::accept_with(&mut relay, &DeviceId("phone".into()), &resent, at(3), |c| {
-        (c.document == b).then(|| "archived".to_owned())
+        (c.document == b).then_some(RejectReason::Forbidden)
     })
     .unwrap();
     let rejected = acknowledge(&mut out, &receipt).unwrap();
@@ -206,7 +209,7 @@ fn envelope_types_serde_roundtrip() {
     let d = doc(3);
     let bundle = Bundle {
         id: bid(1),
-        space: Space::Teams("acme.example".into()),
+        space: Space::Teams(Remote::primary("acme.example".parse().unwrap())),
         changes: vec![change(d, 9)],
     };
     let json = serde_json::to_value(&bundle).unwrap();
@@ -231,6 +234,7 @@ fn envelope_types_serde_roundtrip() {
     let pulled = Pulled {
         space: Space::Local,
         changes: Vec::new(),
+        purged: Vec::new(),
         next: Cursor(4),
         more: false,
     };
