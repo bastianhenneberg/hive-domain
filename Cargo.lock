@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "hive-calendar"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hive-record",
  "hive-sync",
@@ -323,7 +323,7 @@ dependencies = [
 
 [[package]]
 name = "hive-record"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hive-sync",
  "icalendar",
@@ -333,7 +333,7 @@ dependencies = [
 
 [[package]]
 name = "hive-sync"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "automerge",
  "jiff",
@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "hive-tasks"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hive-record",
  "hive-sync",
@@ -357,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "hive-time"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jiff",
  "thiserror",
