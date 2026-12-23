@@ -1,0 +1,468 @@
+//! VTODO export and import (RFC 5545). iCalendar is a view, not a sync format.
+//!
+//! - `UID` is the task id.
+//! - Fields iCalendar has no property for go out as `X-HIVE-…`; unknown document fields as
+//!   `X-HIVE-FIELD-<NAME>` with `VALUE=TEXT|INTEGER|BOOLEAN`, so a round trip loses nothing.
+//! - Other properties of an imported VTODO (`X-APPLE-…`, `PRIORITY` …) are kept verbatim.
+//! - Import changes only fields that differ from the state the export was made from
+//!   (`X-HIVE-HEADS`), so an old iCalendar text does not overwrite newer changes of fields it
+//!   did not touch. Standard properties (`SUMMARY`, `DESCRIPTION`, `DUE`, `STATUS`) count when
+//!   missing (= empty); missing `X-HIVE-…` properties leave their field alone.
+
+use std::collections::BTreeMap;
+
+use hive_sync::doc::{DocStore, DocView, Edit, Replica, Value};
+use hive_sync::envelope::{ChangeHash, DocumentId, OutboxStore, Seal, Space};
+use icalendar::parser::{Component, read_calendar, unfold};
+use jiff::{Timestamp, civil, tz::TimeZone};
+
+use crate::SCHEMA_MAJOR;
+use crate::due::Due;
+use crate::fields::{
+    CREATED_AT, DELETED_AT, DELETED_BY, DONE, DUE, ICAL_EXTRA, KIND_TASK, LIST_ID, NOTES, SORT_KEY,
+    TASK_FIELDS, TITLE, UPDATED_AT,
+};
+use crate::task::{Task, TaskError, due_value, ms, write};
+
+const FIELD_PREFIX: &str = "X-HIVE-FIELD-";
+
+/// A parsed VTODO.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VTodo {
+    /// `UID`.
+    pub id: DocumentId,
+    /// `SUMMARY` (empty if missing).
+    pub title: String,
+    /// `DESCRIPTION` (empty if missing).
+    pub notes: String,
+    /// `DUE`.
+    pub due: Option<Due>,
+    /// `STATUS:COMPLETED`.
+    pub done: bool,
+    /// `X-HIVE-SPACE`.
+    pub space: Option<Space>,
+    /// `X-HIVE-LIST-ID`.
+    pub list_id: Option<DocumentId>,
+    /// `X-HIVE-SORT-KEY`.
+    pub sort_key: Option<String>,
+    /// `X-HIVE-SCHEMA`.
+    pub schema: Option<i64>,
+    /// `X-HIVE-DELETED-AT` (`Some(None)` = present and empty = not deleted).
+    pub deleted_at: Option<Option<Timestamp>>,
+    /// `X-HIVE-DELETED-BY`.
+    pub deleted_by: Option<Option<String>>,
+    /// `X-HIVE-CREATED-AT`, else `CREATED`.
+    pub created_at: Option<Timestamp>,
+    /// `X-HIVE-UPDATED-AT`, else `LAST-MODIFIED`.
+    pub updated_at: Option<Timestamp>,
+    /// `X-HIVE-HEADS`: the document state the export was made from.
+    pub heads: Vec<ChangeHash>,
+    /// `X-HIVE-FIELD-<NAME>`: document fields this version does not know.
+    pub extra: BTreeMap<String, Value>,
+    /// Other properties, as unfolded content lines.
+    pub foreign: Vec<String>,
+}
+
+fn line(name: &str, value: &str, params: &[(&str, &str)]) -> String {
+    let mut p = icalendar::Property::new(name, value);
+    for (k, v) in params {
+        p.add_parameter(k, v);
+    }
+    TryInto::<String>::try_into(p).unwrap_or_default()
+}
+
+/// Fold an unfolded content line at 75 octets (RFC 5545 3.1), on character boundaries.
+fn fold(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    let mut width = 0;
+    for c in raw.chars() {
+        let len = c.len_utf8();
+        if width + len > 75 {
+            out.push_str("\r\n ");
+            width = 1;
+        }
+        out.push(c);
+        width += len;
+    }
+    out.push_str("\r\n");
+    out
+}
+
+fn utc(t: Timestamp) -> String {
+    t.strftime("%Y%m%dT%H%M%SZ").to_string()
+}
+
+fn parse_utc(s: &str) -> Option<Timestamp> {
+    let dt = civil::DateTime::strptime("%Y%m%dT%H%M%SZ", s).ok()?;
+    TimeZone::UTC.to_timestamp(dt).ok()
+}
+
+fn field_to_prop(field: &str) -> String {
+    format!("{FIELD_PREFIX}{}", field.to_uppercase().replace('_', "-"))
+}
+
+fn prop_to_field(name: &str) -> Option<String> {
+    let rest = name.strip_prefix(FIELD_PREFIX)?;
+    let field = rest.to_lowercase().replace('-', "_");
+    (!field.is_empty() && !TASK_FIELDS.contains(&field.as_str())).then_some(field)
+}
+
+/// Export a task as a VCALENDAR with one VTODO.
+#[must_use]
+pub fn to_vtodo(task: &Task) -> String {
+    let mut out = String::from(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Hive Mind//hive-tasks//EN\r\nBEGIN:VTODO\r\n",
+    );
+    out.push_str(&line("UID", &task.id.to_string(), &[]));
+    if let Some(t) = task.updated_at.or(task.created_at) {
+        out.push_str(&line("DTSTAMP", &utc(t), &[]));
+    }
+    if let Some(t) = task.created_at {
+        out.push_str(&line("CREATED", &utc(t), &[]));
+    }
+    if let Some(t) = task.updated_at {
+        out.push_str(&line("LAST-MODIFIED", &utc(t), &[]));
+    }
+    out.push_str(&line("SUMMARY", &task.title, &[]));
+    if !task.notes.is_empty() {
+        out.push_str(&line("DESCRIPTION", &task.notes, &[]));
+    }
+    if let Some(due) = &task.due {
+        let (value, is_date, tzid) = due.to_ical();
+        let mut params = Vec::new();
+        if is_date {
+            params.push(("VALUE", "DATE"));
+        }
+        if let Some(tz) = tzid {
+            params.push(("TZID", tz));
+        }
+        out.push_str(&line("DUE", &value, &params));
+    }
+    out.push_str(&line(
+        "STATUS",
+        if task.done {
+            "COMPLETED"
+        } else {
+            "NEEDS-ACTION"
+        },
+        &[],
+    ));
+    out.push_str(&line("X-HIVE-SPACE", &task.space.to_string(), &[]));
+    if let Some(l) = task.list_id {
+        out.push_str(&line("X-HIVE-LIST-ID", &l.to_string(), &[]));
+    }
+    out.push_str(&line(
+        "X-HIVE-SORT-KEY",
+        &task.sort_key,
+        &[("VALUE", "TEXT")],
+    ));
+    out.push_str(&line(
+        "X-HIVE-SCHEMA",
+        &task.schema.to_string(),
+        &[("VALUE", "INTEGER")],
+    ));
+    out.push_str(&line(
+        "X-HIVE-DELETED-AT",
+        &task
+            .deleted_at
+            .map(|t| t.as_millisecond().to_string())
+            .unwrap_or_default(),
+        &[],
+    ));
+    out.push_str(&line(
+        "X-HIVE-DELETED-BY",
+        task.deleted_by.as_deref().unwrap_or_default(),
+        &[("VALUE", "TEXT")],
+    ));
+    if let Some(t) = task.created_at {
+        out.push_str(&line(
+            "X-HIVE-CREATED-AT",
+            &t.as_millisecond().to_string(),
+            &[("VALUE", "INTEGER")],
+        ));
+    }
+    if let Some(t) = task.updated_at {
+        out.push_str(&line(
+            "X-HIVE-UPDATED-AT",
+            &t.as_millisecond().to_string(),
+            &[("VALUE", "INTEGER")],
+        ));
+    }
+    let heads: Vec<String> = task.heads.iter().map(ToString::to_string).collect();
+    out.push_str(&line("X-HIVE-HEADS", &heads.join(","), &[]));
+    for (field, value) in &task.extra {
+        let name = field_to_prop(field);
+        match value {
+            Value::Str(s) => out.push_str(&line(&name, s, &[("VALUE", "TEXT")])),
+            Value::Int(i) => out.push_str(&line(&name, &i.to_string(), &[("VALUE", "INTEGER")])),
+            Value::Bool(b) => out.push_str(&line(
+                &name,
+                if *b { "TRUE" } else { "FALSE" },
+                &[("VALUE", "BOOLEAN")],
+            )),
+            Value::Null => out.push_str(&line(&name, "", &[("X-HIVE-NULL", "TRUE")])),
+            Value::Unsupported => {}
+        }
+    }
+    for raw in &task.ical_extra {
+        out.push_str(&fold(raw));
+    }
+    out.push_str("END:VTODO\r\nEND:VCALENDAR\r\n");
+    out
+}
+
+fn find_vtodo<'a>(components: &'a [Component<'a>]) -> Option<&'a Component<'a>> {
+    for c in components {
+        if c.name.as_str().eq_ignore_ascii_case("VTODO") {
+            return Some(c);
+        }
+        if let Some(found) = find_vtodo(&c.components) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn invalid(what: &str) -> TaskError {
+    TaskError::Invalid(what.to_owned())
+}
+
+/// Parse an iCalendar text with one VTODO.
+///
+/// # Errors
+/// [`TaskError::Invalid`] when it is not iCalendar, has no VTODO, or the `UID` is not a task id.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one match arm per property keeps the mapping readable"
+)]
+pub fn from_vtodo(text: &str) -> Result<VTodo, TaskError> {
+    let unfolded = unfold(text);
+    let calendar = read_calendar(&unfolded).map_err(|_| invalid("not iCalendar"))?;
+    let todo = find_vtodo(&calendar.components).ok_or_else(|| invalid("no VTODO"))?;
+    let mut v = VTodo {
+        id: DocumentId::new(Timestamp::UNIX_EPOCH, [0; 10]),
+        title: String::new(),
+        notes: String::new(),
+        due: None,
+        done: false,
+        space: None,
+        list_id: None,
+        sort_key: None,
+        schema: None,
+        deleted_at: None,
+        deleted_by: None,
+        created_at: None,
+        updated_at: None,
+        heads: Vec::new(),
+        extra: BTreeMap::new(),
+        foreign: Vec::new(),
+    };
+    let mut uid = None;
+    let mut created = None;
+    let mut modified = None;
+    for p in &todo.properties {
+        let name = p.name.as_str().to_ascii_uppercase();
+        let val = p.val.as_str();
+        let param = |key: &str| {
+            p.params
+                .iter()
+                .find(|x| x.key.as_str().eq_ignore_ascii_case(key))
+                .and_then(|x| x.val.as_ref().map(|v| v.as_str().to_owned()))
+        };
+        match name.as_str() {
+            "UID" => uid = Some(val.parse().map_err(|_| invalid("UID is not a task id"))?),
+            "SUMMARY" => val.clone_into(&mut v.title),
+            "DESCRIPTION" => val.clone_into(&mut v.notes),
+            "DUE" => {
+                let is_date = param("VALUE").is_some_and(|x| x.eq_ignore_ascii_case("DATE"));
+                let tzid = param("TZID");
+                v.due = Some(
+                    Due::from_ical(val, is_date, tzid.as_deref()).map_err(|_| invalid("DUE"))?,
+                );
+            }
+            "STATUS" => v.done = val.eq_ignore_ascii_case("COMPLETED"),
+            "DTSTAMP" => {}
+            "X-HIVE-HEADS" => {
+                v.heads = val
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.parse().map_err(|_| invalid("X-HIVE-HEADS")))
+                    .collect::<Result<_, _>>()?;
+            }
+            "CREATED" => created = parse_utc(val),
+            "LAST-MODIFIED" => modified = parse_utc(val),
+            "X-HIVE-SPACE" => v.space = Some(val.parse().map_err(|_| invalid("X-HIVE-SPACE"))?),
+            "X-HIVE-LIST-ID" => {
+                v.list_id = Some(val.parse().map_err(|_| invalid("X-HIVE-LIST-ID"))?);
+            }
+            "X-HIVE-SORT-KEY" => v.sort_key = Some(val.to_owned()),
+            "X-HIVE-SCHEMA" => v.schema = Some(val.parse().map_err(|_| invalid("X-HIVE-SCHEMA"))?),
+            "X-HIVE-DELETED-AT" => {
+                v.deleted_at = Some(if val.is_empty() {
+                    None
+                } else {
+                    let ms: i64 = val.parse().map_err(|_| invalid("X-HIVE-DELETED-AT"))?;
+                    Some(
+                        Timestamp::from_millisecond(ms)
+                            .map_err(|_| invalid("X-HIVE-DELETED-AT"))?,
+                    )
+                });
+            }
+            "X-HIVE-DELETED-BY" => {
+                v.deleted_by = Some((!val.is_empty()).then(|| val.to_owned()));
+            }
+            "X-HIVE-CREATED-AT" | "X-HIVE-UPDATED-AT" => {
+                let ms: i64 = val.parse().map_err(|_| invalid(&name))?;
+                let t = Timestamp::from_millisecond(ms).map_err(|_| invalid(&name))?;
+                if name == "X-HIVE-CREATED-AT" {
+                    v.created_at = Some(t);
+                } else {
+                    v.updated_at = Some(t);
+                }
+            }
+            _ if name.starts_with(FIELD_PREFIX) => {
+                let field = prop_to_field(&name).ok_or_else(|| invalid(&name))?;
+                let kind = param("VALUE").unwrap_or_default().to_ascii_uppercase();
+                let value = if param("X-HIVE-NULL").is_some() {
+                    Value::Null
+                } else {
+                    match kind.as_str() {
+                        "INTEGER" => Value::Int(val.parse().map_err(|_| invalid(&name))?),
+                        "BOOLEAN" => Value::Bool(val.eq_ignore_ascii_case("TRUE")),
+                        _ => Value::Str(val.to_owned()),
+                    }
+                };
+                v.extra.insert(field, value);
+            }
+            _ => {
+                let prop = icalendar::Property::from(p.clone());
+                let folded: String =
+                    TryInto::<String>::try_into(prop).map_err(|_| invalid(&name))?;
+                v.foreign
+                    .push(unfold(&folded).trim_end_matches(['\r', '\n']).to_owned());
+            }
+        }
+    }
+    v.id = uid.ok_or_else(|| invalid("no UID"))?;
+    v.created_at = v.created_at.or(created);
+    v.updated_at = v.updated_at.or(modified);
+    Ok(v)
+}
+
+fn base_value(base: &DocView, field: &str) -> Option<Value> {
+    base.value(field)
+}
+
+/// Edits that bring the document from `base` to what the VTODO says.
+fn import_edits(v: &VTodo, base: &DocView) -> Vec<Edit> {
+    let mut edits = Vec::new();
+    let mut set = |field: &str, value: Value| {
+        if base_value(base, field).as_ref() != Some(&value) {
+            edits.push(Edit::set(field, value));
+        }
+    };
+    set(TITLE, Value::Str(v.title.clone()));
+    set(DUE, due_value(v.due.as_ref()));
+    set(DONE, Value::Bool(v.done));
+    if let Some(l) = v.list_id {
+        set(LIST_ID, Value::Str(l.to_string()));
+    }
+    if let Some(k) = &v.sort_key {
+        set(SORT_KEY, Value::Str(k.clone()));
+    }
+    if let Some(d) = v.deleted_at {
+        set(DELETED_AT, d.map_or(Value::Null, ms));
+    }
+    if let Some(d) = &v.deleted_by {
+        set(DELETED_BY, d.clone().map_or(Value::Null, Value::Str));
+    }
+    let foreign = v.foreign.join("\n");
+    let base_foreign = base
+        .value(ICAL_EXTRA)
+        .and_then(|x| x.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    if foreign != base_foreign {
+        edits.push(Edit::set(ICAL_EXTRA, Value::Str(foreign)));
+    }
+    for (field, value) in &v.extra {
+        if base.is_text(field) {
+            if let Value::Str(s) = value
+                && base.text(field).as_deref() != Some(s.as_str())
+            {
+                edits.push(Edit::text(field.clone(), s.clone()));
+            }
+        } else if base.value(field).as_ref() != Some(value) {
+            edits.push(Edit::set(field.clone(), value.clone()));
+        }
+    }
+    if base.text(NOTES).unwrap_or_default() != v.notes {
+        edits.push(Edit::text(NOTES, v.notes.clone()));
+    }
+    edits
+}
+
+/// Bring a VTODO into the documents. An existing task gets only the fields that differ from
+/// the state named by `X-HIVE-HEADS` (or, without it, from the current state); a new one is
+/// created in its `X-HIVE-SPACE`, else in `space_if_new`. `None` when nothing changed.
+///
+/// # Errors
+/// [`TaskError::Invalid`] for a new task without `X-HIVE-LIST-ID`, [`TaskError::ReadOnly`],
+/// sync errors.
+pub fn apply_vtodo<S: DocStore + OutboxStore, L: Seal>(
+    replica: &mut Replica<S, L>,
+    vtodo: &VTodo,
+    space_if_new: &Space,
+    at: Timestamp,
+) -> Result<Option<ChangeHash>, TaskError> {
+    if replica.exists(vtodo.id)? {
+        crate::task::load_task(replica, vtodo.id)?;
+        let base = if vtodo.heads.is_empty() {
+            replica.view(vtodo.id)?
+        } else {
+            replica
+                .view_at(vtodo.id, &vtodo.heads)
+                .or_else(|_| replica.view(vtodo.id))?
+        };
+        let edits = import_edits(vtodo, &base);
+        return write(replica, vtodo.id, edits, at);
+    }
+    let list_id = vtodo
+        .list_id
+        .ok_or_else(|| TaskError::Invalid("new task without X-HIVE-LIST-ID".into()))?;
+    let space = vtodo.space.clone().unwrap_or_else(|| space_if_new.clone());
+    let mut edits = vec![
+        Edit::set(TITLE, Value::Str(vtodo.title.clone())),
+        Edit::text(NOTES, vtodo.notes.clone()),
+        Edit::set(LIST_ID, Value::Str(list_id.to_string())),
+        Edit::set(
+            SORT_KEY,
+            Value::Str(vtodo.sort_key.clone().unwrap_or_default()),
+        ),
+        Edit::set(DUE, due_value(vtodo.due.as_ref())),
+        Edit::set(DONE, Value::Bool(vtodo.done)),
+        Edit::set(
+            DELETED_AT,
+            vtodo.deleted_at.flatten().map_or(Value::Null, ms),
+        ),
+        Edit::set(
+            DELETED_BY,
+            vtodo
+                .deleted_by
+                .clone()
+                .flatten()
+                .map_or(Value::Null, Value::Str),
+        ),
+        Edit::set(CREATED_AT, ms(vtodo.created_at.unwrap_or(at))),
+        Edit::set(UPDATED_AT, ms(vtodo.updated_at.unwrap_or(at))),
+    ];
+    if !vtodo.foreign.is_empty() {
+        edits.push(Edit::set(ICAL_EXTRA, Value::Str(vtodo.foreign.join("\n"))));
+    }
+    for (field, value) in &vtodo.extra {
+        edits.push(Edit::set(field.clone(), value.clone()));
+    }
+    let schema = vtodo.schema.unwrap_or(SCHEMA_MAJOR);
+    Ok(Some(
+        replica.create(&space, KIND_TASK, schema, vtodo.id, &edits, at)?,
+    ))
+}

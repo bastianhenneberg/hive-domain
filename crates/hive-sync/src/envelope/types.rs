@@ -142,7 +142,9 @@ impl TryFrom<String> for ChangeHash {
 
 /// Position in a space at the relay: "up to here I have everything". Assigned by the relay,
 /// strictly increasing per space.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
 #[serde(transparent)]
 pub struct Cursor(pub u64);
 

@@ -221,7 +221,10 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
 
     fn load(&self, id: DocumentId) -> Result<(StoredDoc, AutoCommit), SyncError> {
         let stored = self.store.load(id)?.ok_or(SyncError::NotFound(id))?;
-        let doc = with_actor(AutoCommit::load(&stored.bytes).map_err(format_err)?, stored.actor)?;
+        let doc = with_actor(
+            AutoCommit::load(&stored.bytes).map_err(format_err)?,
+            stored.actor,
+        )?;
         Ok((stored, doc))
     }
 
@@ -328,6 +331,25 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
         })
     }
 
+    /// Read a document as it was at the given heads (e.g. the heads written into an export),
+    /// to compare an import against the state it was made from.
+    ///
+    /// # Errors
+    /// [`SyncError::NotFound`], [`SyncError::Format`] for unknown heads, store errors.
+    pub fn view_at(&self, id: DocumentId, heads: &[ChangeHash]) -> Result<DocView, SyncError> {
+        let (stored, mut doc) = self.load(id)?;
+        let at: Vec<automerge::ChangeHash> =
+            heads.iter().map(|h| automerge::ChangeHash(h.0)).collect();
+        let mut past = doc.fork_at(at).map_err(format_err)?;
+        let heads = sorted_heads(&mut past);
+        Ok(DocView {
+            id,
+            space: stored.space,
+            doc: past,
+            heads,
+        })
+    }
+
     /// The next bundle of pending changes for a space (sealed).
     ///
     /// # Errors
@@ -338,7 +360,13 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
         max: usize,
         id: BundleId,
     ) -> Result<Option<Bundle>, SyncError> {
-        Ok(envelope::next_bundle(&self.store, space, max, &self.seal, id)?)
+        Ok(envelope::next_bundle(
+            &self.store,
+            space,
+            max,
+            &self.seal,
+            id,
+        )?)
     }
 
     /// Record the relay's receipt; returns rejections (Teams) to hand to [`Replica::discard_local`].
@@ -394,8 +422,10 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
             if &stored.space != space {
                 return Err(SyncError::SpaceMismatch(id));
             }
-            let doc =
-                with_actor(AutoCommit::load(&stored.bytes).map_err(format_err)?, stored.actor)?;
+            let doc = with_actor(
+                AutoCommit::load(&stored.bytes).map_err(format_err)?,
+                stored.actor,
+            )?;
             (stored, doc)
         } else {
             let actor = self.actor(space)?;

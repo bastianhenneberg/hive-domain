@@ -47,8 +47,12 @@ pub trait OutboxStore {
     ///
     /// # Errors
     /// When the store fails.
-    fn record_cursor(&mut self, space: &Space, cursor: Cursor, at: Timestamp)
-    -> Result<(), StoreError>;
+    fn record_cursor(
+        &mut self,
+        space: &Space,
+        cursor: Cursor,
+        at: Timestamp,
+    ) -> Result<(), StoreError>;
 
     /// Changes of the space without receipt and without discard, oldest first, at most `max`.
     ///

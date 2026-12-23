@@ -6,7 +6,7 @@ use jiff::Timestamp;
 
 use super::ids::DocumentId;
 use super::types::{
-    Bundle, ChangeHash, Cursor, DeviceId, PulledChange, Pulled, Receipt, Rejection, SealedChange,
+    Bundle, ChangeHash, Cursor, DeviceId, Pulled, PulledChange, Receipt, Rejection, SealedChange,
     Space, StoreError,
 };
 
@@ -34,8 +34,12 @@ pub trait RelayStore {
     ///
     /// # Errors
     /// When the store fails.
-    fn since(&self, space: &Space, after: Cursor, limit: usize)
-    -> Result<Vec<PulledChange>, StoreError>;
+    fn since(
+        &self,
+        space: &Space,
+        after: Cursor,
+        limit: usize,
+    ) -> Result<Vec<PulledChange>, StoreError>;
 
     /// Highest cursor of the space.
     ///

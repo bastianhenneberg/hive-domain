@@ -172,10 +172,9 @@ impl DocView {
             .into_iter()
             .filter(|(_, id)| *id != winner)
             .map(|(v, id)| match v {
-                automerge::Value::Object(ObjType::Text) => self
-                    .doc
-                    .text(&id)
-                    .map_or(Value::Unsupported, Value::Str),
+                automerge::Value::Object(ObjType::Text) => {
+                    self.doc.text(&id).map_or(Value::Unsupported, Value::Str)
+                }
                 other => Value::from_automerge(&other),
             })
             .collect()

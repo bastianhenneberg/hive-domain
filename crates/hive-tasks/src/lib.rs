@@ -1,1 +1,26 @@
+//! Tasks and task lists as sync documents (`hive-sync`), with VTODO export and import.
+//!
+//! Every task and every list is its own document. A task points to its list with `list_id`
+//! and orders itself with `sort_key`; lists hold no task ids. Deleting sets `deleted_at`, it
+//! never removes anything. Concurrent edits of title or due date give a conflict hint
+//! ([`conflict_hints`]); all other fields resolve silently (decision F3).
+//!
+//! No I/O, no clock: time comes as an argument.
 
+mod due;
+mod fields;
+mod list;
+mod task;
+mod vtodo;
+
+pub use due::Due;
+pub use list::{NewList, TaskList, create_list, delete_list, load_list};
+pub use task::{
+    ConflictHint, HintField, NewTask, Task, TaskError, TaskPatch, conflict_hints, create_task,
+    delete_task, load_task, move_task, restore_task, update_task,
+};
+pub use vtodo::{VTodo, apply_vtodo, from_vtodo, to_vtodo};
+
+/// Schema major of task and list documents written by this version. A document with a higher
+/// major is shown read-only ("please update").
+pub const SCHEMA_MAJOR: i64 = 1;
