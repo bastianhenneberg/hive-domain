@@ -12,7 +12,7 @@ pub const DONE: &str = "done";
 pub const DELETED_AT: &str = "deleted_at";
 pub const DELETED_BY: &str = "deleted_by";
 pub const CREATED_AT: &str = "created_at";
-pub const UPDATED_AT: &str = "updated_at";
+pub const UPDATED_AT: &str = hive_record::UPDATED_AT;
 pub const NAME: &str = "name";
 /// iCalendar properties of an imported VTODO that this version does not map, kept verbatim.
 pub const ICAL_EXTRA: &str = "ical_extra";

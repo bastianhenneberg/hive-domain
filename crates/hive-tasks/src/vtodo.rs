@@ -14,7 +14,9 @@ use std::collections::BTreeMap;
 use hive_sync::doc::{DocStore, DocView, Edit, Replica, Value};
 use hive_sync::envelope::{ChangeHash, DocumentId, OutboxStore, Seal, Space};
 use icalendar::parser::{Component, read_calendar, unfold};
-use jiff::{Timestamp, civil, tz::TimeZone};
+use jiff::Timestamp;
+
+use hive_record::ical::{FIELD_PREFIX, field_line, field_value, fold, line, parse_utc, utc};
 
 use crate::Due;
 use crate::SCHEMA_MAJOR;
@@ -23,8 +25,6 @@ use crate::fields::{
     TASK_FIELDS, TITLE, UPDATED_AT,
 };
 use crate::task::{Task, TaskError, due_value, ms, write};
-
-const FIELD_PREFIX: &str = "X-HIVE-FIELD-";
 
 /// A parsed VTODO.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,48 +63,10 @@ pub struct VTodo {
     pub foreign: Vec<String>,
 }
 
-fn line(name: &str, value: &str, params: &[(&str, &str)]) -> String {
-    let mut p = icalendar::Property::new(name, value);
-    for (k, v) in params {
-        p.add_parameter(k, v);
-    }
-    TryInto::<String>::try_into(p).unwrap_or_default()
-}
-
-/// Fold an unfolded content line at 75 octets (RFC 5545 3.1), on character boundaries.
-fn fold(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 8);
-    let mut width = 0;
-    for c in raw.chars() {
-        let len = c.len_utf8();
-        if width + len > 75 {
-            out.push_str("\r\n ");
-            width = 1;
-        }
-        out.push(c);
-        width += len;
-    }
-    out.push_str("\r\n");
-    out
-}
-
-fn utc(t: Timestamp) -> String {
-    t.strftime("%Y%m%dT%H%M%SZ").to_string()
-}
-
-fn parse_utc(s: &str) -> Option<Timestamp> {
-    let dt = civil::DateTime::strptime("%Y%m%dT%H%M%SZ", s).ok()?;
-    TimeZone::UTC.to_timestamp(dt).ok()
-}
-
-fn field_to_prop(field: &str) -> String {
-    format!("{FIELD_PREFIX}{}", field.to_uppercase().replace('_', "-"))
-}
-
+/// A document field of an `X-HIVE-FIELD-…` name, unless it is one this crate knows (those
+/// have their own properties).
 fn prop_to_field(name: &str) -> Option<String> {
-    let rest = name.strip_prefix(FIELD_PREFIX)?;
-    let field = rest.to_lowercase().replace('-', "_");
-    (!field.is_empty() && !TASK_FIELDS.contains(&field.as_str())).then_some(field)
+    hive_record::ical::prop_to_field(name).filter(|f| !TASK_FIELDS.contains(&f.as_str()))
 }
 
 /// Export a task as a VCALENDAR with one VTODO.
@@ -184,18 +146,7 @@ pub fn to_vtodo(task: &Task) -> String {
     let heads: Vec<String> = task.heads.iter().map(ToString::to_string).collect();
     out.push_str(&line("X-HIVE-HEADS", &heads.join(","), &[]));
     for (field, value) in &task.extra {
-        let name = field_to_prop(field);
-        match value {
-            Value::Str(s) => out.push_str(&line(&name, s, &[("VALUE", "TEXT")])),
-            Value::Int(i) => out.push_str(&line(&name, &i.to_string(), &[("VALUE", "INTEGER")])),
-            Value::Bool(b) => out.push_str(&line(
-                &name,
-                if *b { "TRUE" } else { "FALSE" },
-                &[("VALUE", "BOOLEAN")],
-            )),
-            Value::Null => out.push_str(&line(&name, "", &[("X-HIVE-NULL", "TRUE")])),
-            Value::Unsupported => {}
-        }
+        out.push_str(&field_line(field, value));
     }
     for raw in &task.ical_extra {
         out.push_str(&fold(raw));
@@ -315,16 +266,9 @@ pub fn from_vtodo(text: &str) -> Result<VTodo, TaskError> {
             }
             _ if name.starts_with(FIELD_PREFIX) => {
                 let field = prop_to_field(&name).ok_or_else(|| invalid(&name))?;
-                let kind = param("VALUE").unwrap_or_default().to_ascii_uppercase();
-                let value = if param("X-HIVE-NULL").is_some() {
-                    Value::Null
-                } else {
-                    match kind.as_str() {
-                        "INTEGER" => Value::Int(val.parse().map_err(|_| invalid(&name))?),
-                        "BOOLEAN" => Value::Bool(val.eq_ignore_ascii_case("TRUE")),
-                        _ => Value::Str(val.to_owned()),
-                    }
-                };
+                let kind = param("VALUE");
+                let value = field_value(kind.as_deref(), param("X-HIVE-NULL").is_some(), val)
+                    .ok_or_else(|| invalid(&name))?;
                 v.extra.insert(field, value);
             }
             _ => {

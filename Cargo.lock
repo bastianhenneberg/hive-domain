@@ -313,8 +313,19 @@ dependencies = [
 name = "hive-calendar"
 version = "0.2.0"
 dependencies = [
+ "hive-record",
  "hive-sync",
  "hive-time",
+ "icalendar",
+ "jiff",
+ "thiserror",
+]
+
+[[package]]
+name = "hive-record"
+version = "0.2.0"
+dependencies = [
+ "hive-sync",
  "icalendar",
  "jiff",
  "thiserror",
@@ -336,6 +347,7 @@ dependencies = [
 name = "hive-tasks"
 version = "0.2.0"
 dependencies = [
+ "hive-record",
  "hive-sync",
  "hive-time",
  "icalendar",

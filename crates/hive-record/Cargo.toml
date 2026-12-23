@@ -1,0 +1,16 @@
+[package]
+name = "hive-record"
+description = "Helpers every record module shares: guarded writes, timestamps, iCalendar lines and lossless X-HIVE-FIELD names"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+hive-sync.workspace = true
+icalendar.workspace = true
+jiff.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

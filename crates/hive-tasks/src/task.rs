@@ -33,6 +33,16 @@ pub enum TaskError {
     InvalidDue(#[from] hive_time::TimeError),
 }
 
+impl From<hive_record::WriteError> for TaskError {
+    fn from(e: hive_record::WriteError) -> Self {
+        match e {
+            hive_record::WriteError::ReadOnly(id, schema) => Self::ReadOnly(id, schema),
+            hive_record::WriteError::Sync(e) => Self::Sync(e),
+            _ => Self::Invalid(e.to_string()),
+        }
+    }
+}
+
 /// A task as read from its document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task {
@@ -141,14 +151,7 @@ pub struct ConflictHint {
     pub others: Vec<String>,
 }
 
-pub(crate) fn ms(t: Timestamp) -> Value {
-    Value::Int(t.as_millisecond())
-}
-
-pub(crate) fn ts(v: Option<Value>) -> Option<Timestamp> {
-    v.and_then(|v| v.as_int())
-        .and_then(|i| Timestamp::from_millisecond(i).ok())
-}
+pub(crate) use hive_record::{ms, ts};
 
 pub(crate) fn due_value(due: Option<&Due>) -> Value {
     due.map_or(Value::Null, |d| Value::Str(d.to_string()))
@@ -202,16 +205,6 @@ pub(crate) fn read_task(view: &DocView) -> Result<Task, TaskError> {
 
 /// Keep only edits that change something (a conflicted field always counts: setting it
 /// resolves the conflict).
-pub(crate) fn effective(view: &DocView, edits: Vec<Edit>) -> Vec<Edit> {
-    edits
-        .into_iter()
-        .filter(|e| match e {
-            Edit::Set(f, v) => view.value(f).as_ref() != Some(v) || !view.conflicts(f).is_empty(),
-            Edit::Text(f, t) => view.text(f).as_deref() != Some(t.as_str()),
-        })
-        .collect()
-}
-
 /// Apply edits plus `updated_at` if anything changes; refuses read-only documents.
 pub(crate) fn write<S: DocStore + OutboxStore, L: Seal>(
     replica: &mut Replica<S, L>,
@@ -219,20 +212,7 @@ pub(crate) fn write<S: DocStore + OutboxStore, L: Seal>(
     edits: Vec<Edit>,
     at: Timestamp,
 ) -> Result<Option<ChangeHash>, TaskError> {
-    let view = replica.view(id)?;
-    let schema = view
-        .value(hive_sync::doc::SCHEMA_FIELD)
-        .and_then(|v| v.as_int())
-        .unwrap_or_default();
-    if schema > SCHEMA_MAJOR {
-        return Err(TaskError::ReadOnly(id, schema));
-    }
-    let mut edits = effective(&view, edits);
-    if edits.is_empty() {
-        return Ok(None);
-    }
-    edits.push(Edit::set(UPDATED_AT, ms(at)));
-    Ok(replica.edit(id, &edits, at)?)
+    Ok(hive_record::write(replica, id, edits, at, SCHEMA_MAJOR)?)
 }
 
 /// Create a task.
