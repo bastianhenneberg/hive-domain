@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/hive-sync", "crates/hive-time", "crates/hive-record", "crates/hive-tasks", "crates/hive-calendar"]
+members = ["crates/hive-sync", "crates/hive-time", "crates/hive-record", "crates/hive-tasks", "crates/hive-calendar", "crates/hive-contacts"]
 
 [workspace.package]
 version = "0.3.0"
@@ -19,6 +19,9 @@ automerge = { version = "=0.13.0", default-features = false }
 icalendar = { version = "0.17.18", default-features = false, features = ["parser"] }
 # No tz database, no system time zone: no I/O.
 jiff = { version = "1.1.1", default-features = false, features = ["std", "serde"] }
+# Keyed ids of address entries and account keys (hive-contacts). Already in the tree through
+# automerge, so no new crate.
+sha2 = { version = "0.11.3", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.21"

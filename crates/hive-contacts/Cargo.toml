@@ -1,0 +1,18 @@
+[package]
+name = "hive-contacts"
+description = "A directory of people that builds itself from mail and the phone's address book; vCard export and import"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+hive-sync.workspace = true
+hive-record.workspace = true
+jiff.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true
