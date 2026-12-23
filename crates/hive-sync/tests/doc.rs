@@ -136,6 +136,30 @@ fn local_edit_enters_outbox() {
     assert_eq!(desk.view(id(1)).unwrap().value("title"), Some(s("b")));
 }
 
+/// Two equal records made in the same second (an import) are two documents on every device.
+#[test]
+fn equal_documents_of_one_second_both_arrive() {
+    let mut desk = device(1, NoSeal);
+    let mut relay = MemoryRelay::new();
+    for n in [1, 2] {
+        desk.create(
+            &space(),
+            "note",
+            1,
+            id(n),
+            &[Edit::set("title", s("Milch"))],
+            at(1),
+        )
+        .unwrap();
+    }
+    push(&mut desk, &mut relay, "desk", &space());
+    let mut phone = device(2, NoSeal);
+    pull(&mut phone, &relay, &space());
+    for n in [1, 2] {
+        assert_eq!(phone.view(id(n)).unwrap().value("title"), Some(s("Milch")));
+    }
+}
+
 #[test]
 fn unacknowledged_bundle_is_resent_identically() {
     let mut desk = device(1, XorSeal);

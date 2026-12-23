@@ -247,10 +247,14 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
         mut doc: AutoCommit,
         at: Timestamp,
     ) -> Result<Option<ChangeHash>, SyncError> {
-        if doc
-            .commit_with(CommitOptions::default().with_time(at.as_second()))
-            .is_none()
-        {
+        let mut options = CommitOptions::default().with_time(at.as_second());
+        if stored.bytes.is_empty() {
+            // The first change names its document. Without it, two documents created in the same
+            // second with the same fields have the same change hash, and the second one would
+            // count as sent already.
+            options = options.with_message(id.to_string());
+        }
+        if doc.commit_with(options).is_none() {
             return Ok(None);
         }
         let change = doc
