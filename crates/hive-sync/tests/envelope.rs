@@ -346,7 +346,7 @@ fn bundles_stay_below_the_body_limit_and_carry_everything() {
 
 #[test]
 fn wire_len_is_never_less_than_the_json() {
-    for bytes in 0..8 {
+    for bytes in (0..8).chain([3000, 3001]) {
         let c = sized(doc(1), 1, bytes);
         let json = serde_json::to_vec(&c).unwrap().len() + 1; // and a comma
         assert!((json..json + 16).contains(&c.wire_len()), "{bytes}");
