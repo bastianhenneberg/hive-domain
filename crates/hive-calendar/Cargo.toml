@@ -1,0 +1,21 @@
+[package]
+name = "hive-calendar"
+description = "Calendars and events as sync documents: recurrence expansion, VEVENT export and import"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+hive-sync.workspace = true
+hive-time.workspace = true
+icalendar.workspace = true
+jiff.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# Time zone rules for the tests only; the library takes them from the caller (no I/O, no data).
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }
+
+[lints]
+workspace = true
