@@ -15,13 +15,16 @@
 //!   being read as a single exception.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 
 use hive_sync::doc::{DocStore, DocView, Edit, Replica, Value};
 use hive_sync::envelope::{ChangeHash, DocumentId, OutboxStore, Seal, Space};
 use hive_time::TimeValue;
 use icalendar::parser::{Component, Property, read_calendar, unfold};
-use jiff::{Timestamp, civil, tz::TimeZone};
+use jiff::{Timestamp, civil};
+
+use hive_record::ical::{
+    FIELD_PREFIX, field_line, field_value, fold, fold_block, line, parse_utc, prop_to_field, utc,
+};
 
 use crate::SCHEMA_MAJOR;
 use crate::doc::{ms, opt_str, write};
@@ -39,8 +42,6 @@ use crate::fields::{
     UPDATED_AT, VTIMEZONE, override_field,
 };
 use crate::key::OccurrenceKey;
-
-const FIELD_PREFIX: &str = "X-HIVE-FIELD-";
 
 /// One event of an iCalendar text: the main VEVENT and its exceptions (same `UID`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,88 +101,9 @@ pub struct IcsEvent {
 
 // ---- writing ------------------------------------------------------------------------------
 
-fn line(name: &str, value: &str, params: &[(&str, &str)]) -> String {
-    let mut p = icalendar::Property::new(name, value);
-    for (k, v) in params {
-        p.add_parameter(k, v);
-    }
-    TryInto::<String>::try_into(p).unwrap_or_default()
-}
-
 fn time_line(name: &str, t: &TimeValue) -> String {
     let f = t.to_ical();
     line(name, &f.value, &f.params())
-}
-
-/// Fold an unfolded content line at 75 octets (RFC 5545 3.1), on character boundaries.
-fn fold(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 8);
-    let mut width = 0;
-    for c in raw.chars() {
-        let len = c.len_utf8();
-        if width + len > 75 {
-            out.push_str("\r\n ");
-            width = 1;
-        }
-        out.push(c);
-        width += len;
-    }
-    out.push_str("\r\n");
-    out
-}
-
-fn fold_block(block: &str) -> String {
-    block.lines().map(fold).collect()
-}
-
-fn utc(t: Timestamp) -> String {
-    t.strftime("%Y%m%dT%H%M%SZ").to_string()
-}
-
-fn parse_utc(s: &str) -> Option<Timestamp> {
-    let dt = civil::DateTime::strptime("%Y%m%dT%H%M%SZ", s).ok()?;
-    TimeZone::UTC.to_timestamp(dt).ok()
-}
-
-/// `a-z` → `A-Z`, digits kept, `_` → `-`, anything else `--HH` (hex of each byte), so every
-/// field name survives as a property name.
-fn field_to_prop(field: &str) -> String {
-    let mut out = String::from(FIELD_PREFIX);
-    for b in field.bytes() {
-        match b {
-            b'a'..=b'z' => out.push(char::from(b.to_ascii_uppercase())),
-            b'0'..=b'9' => out.push(char::from(b)),
-            b'_' => out.push('-'),
-            _ => {
-                let _ = write!(out, "--{b:02X}");
-            }
-        }
-    }
-    out
-}
-
-fn prop_to_field(name: &str) -> Option<String> {
-    let rest = name.strip_prefix(FIELD_PREFIX)?.as_bytes();
-    let mut out = Vec::with_capacity(rest.len());
-    let mut i = 0;
-    while let Some(&b) = rest.get(i) {
-        match b {
-            b'-' if rest.get(i + 1) == Some(&b'-') => {
-                let hex = std::str::from_utf8(rest.get(i + 2..i + 4)?).ok()?;
-                out.push(u8::from_str_radix(hex, 16).ok()?);
-                i += 4;
-            }
-            b'-' => {
-                out.push(b'_');
-                i += 1;
-            }
-            _ => {
-                out.push(b.to_ascii_lowercase());
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8(out).ok().filter(|f| !f.is_empty())
 }
 
 fn end_lines(end: &EventEnd) -> String {
@@ -277,18 +199,7 @@ fn x_lines(event: &Event) -> String {
     let heads: Vec<String> = event.heads.iter().map(ToString::to_string).collect();
     out.push_str(&line("X-HIVE-HEADS", &heads.join(","), &[]));
     for (field, value) in &event.extra {
-        let name = field_to_prop(field);
-        match value {
-            Value::Str(s) => out.push_str(&line(&name, s, &[("VALUE", "TEXT")])),
-            Value::Int(i) => out.push_str(&line(&name, &i.to_string(), &[("VALUE", "INTEGER")])),
-            Value::Bool(b) => out.push_str(&line(
-                &name,
-                if *b { "TRUE" } else { "FALSE" },
-                &[("VALUE", "BOOLEAN")],
-            )),
-            Value::Null => out.push_str(&line(&name, "", &[("X-HIVE-NULL", "TRUE")])),
-            Value::Unsupported => {}
-        }
+        out.push_str(&field_line(field, value));
     }
     out
 }
@@ -630,16 +541,12 @@ fn read_master(c: &Component<'_>) -> Result<IcsEvent, CalendarError> {
             }
             _ if name.starts_with(FIELD_PREFIX) => {
                 let field = prop_to_field(&name).ok_or_else(|| invalid(&name))?;
-                let kind = param(p, "VALUE").unwrap_or_default().to_ascii_uppercase();
-                let value = if param(p, "X-HIVE-NULL").is_some() {
-                    Value::Null
-                } else {
-                    match kind.as_str() {
-                        "INTEGER" => Value::Int(val.parse().map_err(|_| invalid(&name))?),
-                        "BOOLEAN" => Value::Bool(val.eq_ignore_ascii_case("TRUE")),
-                        _ => Value::Str(val.to_owned()),
-                    }
-                };
+                let value = field_value(
+                    param(p, "VALUE").as_deref(),
+                    param(p, "X-HIVE-NULL").is_some(),
+                    val,
+                )
+                .ok_or_else(|| invalid(&name))?;
                 v.extra.insert(field, value);
             }
             _ => v.foreign.push(raw_line(p)?),

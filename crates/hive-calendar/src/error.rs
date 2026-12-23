@@ -56,3 +56,13 @@ pub(crate) fn text_error(field: &'static str, p: crate::text::TextProblem) -> Ca
         crate::text::TextProblem::TooLong => CalendarError::TooLong(field),
     }
 }
+
+impl From<hive_record::WriteError> for CalendarError {
+    fn from(e: hive_record::WriteError) -> Self {
+        match e {
+            hive_record::WriteError::ReadOnly(id, schema) => Self::ReadOnly(id, schema),
+            hive_record::WriteError::Sync(e) => Self::Sync(e),
+            _ => Self::Ics(e.to_string()),
+        }
+    }
+}

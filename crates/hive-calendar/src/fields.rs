@@ -5,7 +5,7 @@ pub(crate) const KIND_CALENDAR: &str = "calendar";
 
 // Both kinds.
 pub(crate) const CREATED_AT: &str = "created_at";
-pub(crate) const UPDATED_AT: &str = "updated_at";
+pub(crate) const UPDATED_AT: &str = hive_record::UPDATED_AT;
 pub(crate) const DELETED_AT: &str = "deleted_at";
 pub(crate) const DELETED_BY: &str = "deleted_by";
 
