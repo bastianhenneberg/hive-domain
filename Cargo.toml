@@ -3,16 +3,16 @@ resolver = "3"
 members = ["crates/hive-sync", "crates/hive-time", "crates/hive-record", "crates/hive-tasks", "crates/hive-calendar", "crates/hive-contacts"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 rust-version = "1.90"
 license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-hive-sync = { path = "crates/hive-sync", version = "0.6.0" }
-hive-time = { path = "crates/hive-time", version = "0.6.0" }
-hive-record = { path = "crates/hive-record", version = "0.6.0" }
+hive-sync = { path = "crates/hive-sync", version = "0.6.1" }
+hive-time = { path = "crates/hive-time", version = "0.6.1" }
+hive-record = { path = "crates/hive-record", version = "0.6.1" }
 # CRDT (F1). Pinned exactly: every 0.x minor breaks the API. Only hive-sync sees its types.
 automerge = { version = "=0.13.0", default-features = false }
 # Parser layer only (generic components/properties). Pulls chrono transitively; chrono never
