@@ -1,6 +1,6 @@
 //! Task lists: own documents; tasks point to them.
 
-use hive_sync::doc::{DocStore, Edit, Replica, Value};
+use hive_sync::doc::{DocStore, DocView, Edit, Replica, Value};
 use hive_sync::envelope::{ChangeHash, DocumentId, OutboxStore, Seal, Space};
 use jiff::Timestamp;
 
@@ -68,7 +68,11 @@ pub fn load_list<S: DocStore + OutboxStore, L: Seal>(
     replica: &Replica<S, L>,
     id: DocumentId,
 ) -> Result<TaskList, TaskError> {
-    let view = replica.view(id)?;
+    read_list(&replica.view(id)?)
+}
+
+pub(crate) fn read_list(view: &DocView) -> Result<TaskList, TaskError> {
+    let id = view.id();
     let s = |f: &str| view.value(f).and_then(|v| v.as_str().map(str::to_owned));
     if s(hive_sync::doc::KIND_FIELD).as_deref() != Some(KIND_LIST) {
         return Err(TaskError::WrongKind(id, KIND_LIST));

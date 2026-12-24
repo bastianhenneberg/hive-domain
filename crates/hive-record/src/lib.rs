@@ -1,14 +1,18 @@
 //! Helpers every record module (tasks, calendar …) shares. Not the register: no list of
-//! modules, no rows, no tools. Only what would otherwise be copied.
+//! modules, no rows. Only what would otherwise be copied.
 //!
 //! - [`write()`]: apply edits to one document, skipping what does not change, refusing documents
 //!   of a newer schema major, stamping [`UPDATED_AT`].
 //! - [`ms`]/[`ts`]: timestamps as milliseconds in the document.
 //! - [`ical`]: content lines and the lossless `X-HIVE-FIELD-<NAME>` property names.
 //! - [`text`]: checks on typed text (no control or format characters, length).
+//! - `tools` (feature `tools`): what every module's tools share, so each module defines its
+//!   tools once (decision 13).
 
 pub mod ical;
 pub mod text;
+#[cfg(feature = "tools")]
+pub mod tools;
 
 use hive_sync::doc::{DocStore, DocView, Edit, Replica, SCHEMA_FIELD, SyncError, Value};
 use hive_sync::envelope::{ChangeHash, DocumentId, OutboxStore, Seal};

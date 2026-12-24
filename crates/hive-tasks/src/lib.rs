@@ -6,10 +6,14 @@
 //! ([`conflict_hints`]); all other fields resolve silently (decision F3).
 //!
 //! No I/O, no clock: time comes as an argument.
+//!
+//! With the feature `tools`, the module `tools` holds what a model may do with tasks.
 
 mod fields;
 mod list;
 mod task;
+#[cfg(feature = "tools")]
+pub mod tools;
 mod vtodo;
 
 /// When a task is due: the shared iCalendar time value of `hive-time`, under its task name.

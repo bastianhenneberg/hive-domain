@@ -346,6 +346,7 @@ dependencies = [
  "hive-sync",
  "icalendar",
  "jiff",
+ "serde_json",
  "thiserror",
 ]
 
@@ -371,6 +372,8 @@ dependencies = [
  "hive-time",
  "icalendar",
  "jiff",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 
