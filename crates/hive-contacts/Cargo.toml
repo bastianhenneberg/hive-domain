@@ -4,6 +4,7 @@ description = "A directory of people that builds itself from mail and the phone'
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

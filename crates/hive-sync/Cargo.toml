@@ -4,6 +4,7 @@ description = "Sync core: envelope (bundles, cursor, receipts, relay) and Autome
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [features]
