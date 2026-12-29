@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+# Actions are pinned to a commit and Rust to a version, so a green run means the same next month.
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Lint, all features
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - name: Lint, default features
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test, all features
+        run: cargo test --workspace --all-features --locked --no-fail-fast
+      # The envelope is what a server embeds: it has to work without the documents.
+      - name: Test hive-sync alone
+        run: cargo test -p hive-sync --no-default-features --locked --no-fail-fast
+      - name: Docs
+        run: cargo doc --workspace --all-features --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+      # Only that it runs. Shared runners are too uneven to hold it to a time.
+      - name: Benchmark, one pass
+        run: cargo bench -p hive-tasks --bench urgency --locked -- --test
+
+  dependencies:
+    name: Dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.100.1
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
+        with:
+          tool: cargo-deny@0.22.2
+      - name: Advisories, bans, licenses, sources
+        run: cargo deny check
