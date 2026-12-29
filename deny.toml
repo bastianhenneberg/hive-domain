@@ -24,6 +24,13 @@ private = { ignore = true }
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# These crates do no TLS and no cryptography of their own: apps on phones embed them, and a C or
+# assembly build must not come in through a dependency.
+deny = [
+    { crate = "aws-lc-rs" },
+    { crate = "aws-lc-sys" },
+    { crate = "ring" },
+]
 
 [sources]
 unknown-registry = "deny"

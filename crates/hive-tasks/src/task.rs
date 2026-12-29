@@ -6,12 +6,12 @@ use hive_sync::doc::{DocStore, DocView, Edit, Replica, SyncError, Value};
 use hive_sync::envelope::{ChangeHash, DocumentId, OutboxStore, Seal, Space};
 use jiff::Timestamp;
 
-use crate::Due;
 use crate::SCHEMA_MAJOR;
 use crate::fields::{
-    CREATED_AT, DELETED_AT, DELETED_BY, DONE, DUE, ICAL_EXTRA, KIND_TASK, LIST_ID, NOTES, SORT_KEY,
-    TASK_FIELDS, TITLE, UPDATED_AT,
+    CREATED_AT, DELETED_AT, DELETED_BY, DONE, DUE, ICAL_EXTRA, KIND_TASK, LIST_ID, NOTES, ORIGIN,
+    SORT_KEY, TASK_FIELDS, TITLE, UPDATED_AT,
 };
+use crate::{Due, Origin};
 
 /// Failure of a task operation.
 #[derive(Debug, thiserror::Error)]
@@ -60,6 +60,8 @@ pub struct Task {
     pub notes: String,
     /// Due date.
     pub due: Option<Due>,
+    /// Where it came from. A stored value that is no valid origin stays in `extra`.
+    pub origin: Option<Origin>,
     /// Done.
     pub done: bool,
     /// In the trash since.
@@ -112,6 +114,8 @@ pub struct NewTask {
     pub notes: String,
     /// Due date.
     pub due: Option<Due>,
+    /// Where it came from.
+    pub origin: Option<Origin>,
 }
 
 /// Changes to a task; `None` leaves a field alone.
@@ -123,6 +127,8 @@ pub struct TaskPatch {
     pub notes: Option<String>,
     /// New due date; `Some(None)` removes it.
     pub due: Option<Option<Due>>,
+    /// New origin; `Some(None)` removes it.
+    pub origin: Option<Option<Origin>>,
     /// Done or not.
     pub done: Option<bool>,
     /// Move to another list.
@@ -157,6 +163,40 @@ pub(crate) fn due_value(due: Option<&Due>) -> Value {
     due.map_or(Value::Null, |d| Value::Str(d.to_string()))
 }
 
+pub(crate) fn origin_value(origin: Option<&Origin>) -> Value {
+    origin.map_or(Value::Null, |o| Value::Str(o.uri()))
+}
+
+pub(crate) fn read_origin(view: &DocView) -> Option<Origin> {
+    Origin::from_uri(view.value(ORIGIN)?.as_str()?).ok()
+}
+
+/// The kept iCalendar lines, without the `URL` that only repeats the task's origin: v0.7.0,
+/// which does not know the origin, keeps that one here.
+pub(crate) fn read_ical_extra(view: &DocView, origin: Option<&Origin>) -> Vec<String> {
+    let lines = view.value(ICAL_EXTRA);
+    let lines = lines.as_ref().and_then(Value::as_str).unwrap_or_default();
+    lines
+        .lines()
+        .filter(|l| origin.is_none() || mail_of_url(l).as_ref() != origin)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The value of a content line, if it is a `URL`.
+pub(crate) fn url_of(line: &str) -> Option<&str> {
+    let (name, _) = line.split_once([':', ';'])?;
+    let (_, value) = line.split_once(':')?;
+    name.eq_ignore_ascii_case("URL").then_some(value)
+}
+
+/// The mail a `URL` line names.
+pub(crate) fn mail_of_url(line: &str) -> Option<Origin> {
+    Origin::from_uri(url_of(line)?)
+        .ok()
+        .filter(|o| matches!(o, Origin::Mail(_)))
+}
+
 pub(crate) fn read_task(view: &DocView) -> Result<Task, TaskError> {
     let id = view.id();
     if view
@@ -167,10 +207,12 @@ pub(crate) fn read_task(view: &DocView) -> Result<Task, TaskError> {
         return Err(TaskError::WrongKind(id, KIND_TASK));
     }
     let str_of = |f: &str| view.value(f).and_then(|v| v.as_str().map(str::to_owned));
+    let origin = read_origin(view);
+    let unreadable_origin = origin.is_none() && !matches!(view.value(ORIGIN), Some(Value::Null));
     let extra = view
         .fields()
         .into_iter()
-        .filter(|f| !TASK_FIELDS.contains(&f.as_str()))
+        .filter(|f| !TASK_FIELDS.contains(&f.as_str()) || (f == ORIGIN && unreadable_origin))
         .map(|f| {
             let v = view
                 .text(&f)
@@ -196,9 +238,8 @@ pub(crate) fn read_task(view: &DocView) -> Result<Task, TaskError> {
         created_at: ts(view.value(CREATED_AT)),
         updated_at: ts(view.value(UPDATED_AT)),
         extra,
-        ical_extra: str_of(ICAL_EXTRA)
-            .map(|s| s.lines().map(str::to_owned).collect())
-            .unwrap_or_default(),
+        ical_extra: read_ical_extra(view, origin.as_ref()),
+        origin,
         heads: view.heads().to_vec(),
     })
 }
@@ -227,7 +268,7 @@ pub fn create_task<S: DocStore + OutboxStore, L: Seal>(
     if let Some(d) = &task.due {
         d.check()?;
     }
-    let edits = [
+    let mut edits = vec![
         Edit::set(TITLE, Value::Str(task.title.clone())),
         Edit::text(NOTES, task.notes.clone()),
         Edit::set(LIST_ID, Value::Str(task.list_id.to_string())),
@@ -239,6 +280,9 @@ pub fn create_task<S: DocStore + OutboxStore, L: Seal>(
         Edit::set(CREATED_AT, ms(at)),
         Edit::set(UPDATED_AT, ms(at)),
     ];
+    if task.origin.is_some() {
+        edits.push(Edit::set(ORIGIN, origin_value(task.origin.as_ref())));
+    }
     Ok(replica.create(&task.space, KIND_TASK, SCHEMA_MAJOR, task.id, &edits, at)?)
 }
 
@@ -263,7 +307,7 @@ pub fn update_task<S: DocStore + OutboxStore, L: Seal>(
     patch: &TaskPatch,
     at: Timestamp,
 ) -> Result<Option<ChangeHash>, TaskError> {
-    load_task(replica, id)?;
+    let task = load_task(replica, id)?;
     let mut edits = Vec::new();
     if let Some(t) = &patch.title {
         edits.push(Edit::set(TITLE, Value::Str(t.clone())));
@@ -276,6 +320,16 @@ pub fn update_task<S: DocStore + OutboxStore, L: Seal>(
             d.check()?;
         }
         edits.push(Edit::set(DUE, due_value(d.as_ref())));
+    }
+    if let Some(o) = &patch.origin {
+        edits.push(Edit::set(ORIGIN, origin_value(o.as_ref())));
+        // Without the `URL` v0.7.0 may have kept for the old origin, or that one would come back.
+        if replica.view(id)?.value(ICAL_EXTRA).is_some() {
+            edits.push(Edit::set(
+                ICAL_EXTRA,
+                Value::Str(task.ical_extra.join("\n")),
+            ));
+        }
     }
     if let Some(d) = patch.done {
         edits.push(Edit::set(DONE, Value::Bool(d)));

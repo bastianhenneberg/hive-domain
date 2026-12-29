@@ -4,6 +4,9 @@
 //! - Fields iCalendar has no property for go out as `X-HIVE-…`; unknown document fields as
 //!   `X-HIVE-FIELD-<NAME>` with `VALUE=TEXT|INTEGER|BOOLEAN`, so a round trip loses nothing.
 //! - Other properties of an imported VTODO (`X-APPLE-…`, `PRIORITY` …) are kept verbatim.
+//! - The origin goes out as `X-HIVE-FIELD-ORIGIN`, the form v0.7.0 gives the field it does not
+//!   know. A mail also goes out as `URL:mid:…` for other programs, unless the task has a `URL`
+//!   of its own.
 //! - Import changes only fields that differ from the state the export was made from
 //!   (`X-HIVE-HEADS`), so an old iCalendar text does not overwrite newer changes of fields it
 //!   did not touch. Standard properties (`SUMMARY`, `DESCRIPTION`, `DUE`, `STATUS`) count when
@@ -18,13 +21,16 @@ use jiff::Timestamp;
 
 use hive_record::ical::{FIELD_PREFIX, field_line, field_value, fold, line, parse_utc, utc};
 
-use crate::Due;
 use crate::SCHEMA_MAJOR;
 use crate::fields::{
-    CREATED_AT, DELETED_AT, DELETED_BY, DONE, DUE, ICAL_EXTRA, KIND_TASK, LIST_ID, NOTES, SORT_KEY,
-    TASK_FIELDS, TITLE, UPDATED_AT,
+    CREATED_AT, DELETED_AT, DELETED_BY, DONE, DUE, ICAL_EXTRA, KIND_TASK, LIST_ID, NOTES, ORIGIN,
+    SORT_KEY, TASK_FIELDS, TITLE, UPDATED_AT,
 };
-use crate::task::{Task, TaskError, due_value, ms, write};
+use crate::task::{
+    Task, TaskError, due_value, mail_of_url, ms, origin_value, read_ical_extra, read_origin,
+    url_of, write,
+};
+use crate::{Due, Origin};
 
 /// A parsed VTODO.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -37,6 +43,9 @@ pub struct VTodo {
     pub notes: String,
     /// `DUE`.
     pub due: Option<Due>,
+    /// `X-HIVE-FIELD-ORIGIN`, else a `URL` naming a mail (`mid:`). `None` = neither is there,
+    /// which leaves the origin alone; `Some(None)` = removed.
+    pub origin: Option<Option<Origin>>,
     /// `STATUS:COMPLETED`.
     pub done: bool,
     /// `X-HIVE-SPACE`.
@@ -64,12 +73,16 @@ pub struct VTodo {
 }
 
 /// A document field of an `X-HIVE-FIELD-…` name, unless it is one this crate knows (those
-/// have their own properties).
+/// have their own properties; only the origin uses this form).
 fn prop_to_field(name: &str) -> Option<String> {
-    hive_record::ical::prop_to_field(name).filter(|f| !TASK_FIELDS.contains(&f.as_str()))
+    hive_record::ical::prop_to_field(name)
+        .filter(|f| f == ORIGIN || !TASK_FIELDS.contains(&f.as_str()))
 }
 
 /// Export a task as a VCALENDAR with one VTODO.
+///
+/// A task without an origin says nothing about it, so importing the text elsewhere does not
+/// remove one there: see [`apply_vtodo`].
 #[must_use]
 pub fn to_vtodo(task: &Task) -> String {
     let mut out = String::from(
@@ -145,6 +158,13 @@ pub fn to_vtodo(task: &Task) -> String {
     }
     let heads: Vec<String> = task.heads.iter().map(ToString::to_string).collect();
     out.push_str(&line("X-HIVE-HEADS", &heads.join(","), &[]));
+    if let Some(origin) = &task.origin {
+        out.push_str(&field_line(ORIGIN, &origin_value(Some(origin))));
+        let own_url = task.ical_extra.iter().any(|l| url_of(l).is_some());
+        if matches!(origin, Origin::Mail(_)) && !own_url {
+            out.push_str(&fold(&format!("URL:{}", origin.uri())));
+        }
+    }
     for (field, value) in &task.extra {
         out.push_str(&field_line(field, value));
     }
@@ -188,6 +208,7 @@ pub fn from_vtodo(text: &str) -> Result<VTodo, TaskError> {
         title: String::new(),
         notes: String::new(),
         due: None,
+        origin: None,
         done: false,
         space: None,
         list_id: None,
@@ -269,7 +290,16 @@ pub fn from_vtodo(text: &str) -> Result<VTodo, TaskError> {
                 let kind = param("VALUE");
                 let value = field_value(kind.as_deref(), param("X-HIVE-NULL").is_some(), val)
                     .ok_or_else(|| invalid(&name))?;
-                v.extra.insert(field, value);
+                match &value {
+                    Value::Null if field == ORIGIN => v.origin = Some(None),
+                    Value::Str(s) if field == ORIGIN && Origin::from_uri(s).is_ok() => {
+                        v.origin = Some(Origin::from_uri(s).ok());
+                    }
+                    // Also an origin this version cannot read: kept as it is.
+                    _ => {
+                        v.extra.insert(field, value);
+                    }
+                }
             }
             _ => {
                 let prop = icalendar::Property::from(p.clone());
@@ -281,6 +311,12 @@ pub fn from_vtodo(text: &str) -> Result<VTodo, TaskError> {
         }
     }
     v.id = uid.ok_or_else(|| invalid("no UID"))?;
+    if v.origin.is_none() && !v.extra.contains_key(ORIGIN) {
+        v.origin = v.foreign.iter().find_map(|l| mail_of_url(l)).map(Some);
+    }
+    if let Some(origin @ Some(_)) = &v.origin {
+        v.foreign.retain(|l| mail_of_url(l) != *origin);
+    }
     v.created_at = v.created_at.or(created);
     v.updated_at = v.updated_at.or(modified);
     Ok(v)
@@ -313,12 +349,19 @@ fn import_edits(v: &VTodo, base: &DocView) -> Vec<Edit> {
     if let Some(d) = &v.deleted_by {
         set(DELETED_BY, d.clone().map_or(Value::Null, Value::Str));
     }
+    let base_origin = read_origin(base);
+    let new_origin = v.origin.as_ref().filter(|origin| match origin {
+        Some(_) => **origin != base_origin,
+        // Also removes a value this version cannot read.
+        None => !matches!(base.value(ORIGIN), None | Some(Value::Null)),
+    });
+    if let Some(origin) = new_origin {
+        edits.push(Edit::set(ORIGIN, origin_value(origin.as_ref())));
+    }
     let foreign = v.foreign.join("\n");
-    let base_foreign = base
-        .value(ICAL_EXTRA)
-        .and_then(|x| x.as_str().map(str::to_owned))
-        .unwrap_or_default();
-    if foreign != base_foreign {
+    // The `URL` of an origin that goes must go too.
+    let shown = base_origin.as_ref().filter(|_| new_origin.is_none());
+    if foreign != read_ical_extra(base, shown).join("\n") {
         edits.push(Edit::set(ICAL_EXTRA, Value::Str(foreign)));
     }
     for (field, value) in &v.extra {
@@ -341,6 +384,10 @@ fn import_edits(v: &VTodo, base: &DocView) -> Vec<Edit> {
 /// Bring a VTODO into the documents. An existing task gets only the fields that differ from
 /// the state named by `X-HIVE-HEADS` (or, without it, from the current state); a new one is
 /// created in its `X-HIVE-SPACE`, else in `space_if_new`. `None` when nothing changed.
+///
+/// The origin is removed only by the line `X-HIVE-FIELD-ORIGIN;X-HIVE-NULL=TRUE:`. A text
+/// without that property leaves it alone, also when the `URL` is gone: other programs and
+/// older exports leave out what they do not know. [`to_vtodo`] does not write that line.
 ///
 /// # Errors
 /// [`TaskError::Invalid`] for a new task without `X-HIVE-LIST-ID`, [`TaskError::ReadOnly`],
@@ -397,6 +444,9 @@ pub fn apply_vtodo<S: DocStore + OutboxStore, L: Seal>(
     }
     for (field, value) in &vtodo.extra {
         edits.push(Edit::set(field.clone(), value.clone()));
+    }
+    if let Some(Some(origin)) = &vtodo.origin {
+        edits.push(Edit::set(ORIGIN, origin_value(Some(origin))));
     }
     let schema = vtodo.schema.unwrap_or(SCHEMA_MAJOR);
     Ok(Some(

@@ -42,6 +42,7 @@ fn zoned_due_with_invalid_tzid_is_rejected() {
         title: "t".into(),
         notes: String::new(),
         due: Some(bad.clone()),
+        origin: None,
     };
     assert!(matches!(
         create_task(&mut r, &task, at),

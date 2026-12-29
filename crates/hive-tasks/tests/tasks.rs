@@ -79,6 +79,7 @@ impl Pair {
             title: "Steuer".into(),
             notes: "Belege sammeln.".into(),
             due: None,
+            origin: None,
         };
         create_task(&mut desk, &task, at(2)).unwrap();
         let mut pair = Self {
@@ -503,6 +504,7 @@ fn vtodo_roundtrip_keeps_everything() {
             local: date(2026, 12, 24).at(9, 30, 0, 0),
             tzid: "Europe/Berlin".into(),
         }),
+        origin: None,
     };
     create_task(&mut desk, &task, at(1)).unwrap();
     let newer = [
@@ -644,6 +646,7 @@ fn due_date_and_datetime_with_tzid_roundtrip() {
             title: "t".into(),
             notes: String::new(),
             due: Some(due.clone()),
+            origin: None,
         };
         create_task(&mut desk, &task, at(1)).unwrap();
         let ical = to_vtodo(&load_task(&desk, id(n)).unwrap());
@@ -819,6 +822,7 @@ fn records_made_without_a_server_join_the_space() {
         title: "Milch".into(),
         notes: String::new(),
         due: None,
+        origin: None,
     };
     create_task(&mut d, &task, at(2)).unwrap();
     let adopted = d

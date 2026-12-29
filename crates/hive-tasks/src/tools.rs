@@ -19,8 +19,8 @@ use crate::fields::{KIND_LIST, KIND_TASK};
 use crate::list::read_list;
 use crate::task::read_task;
 use crate::{
-    Due, NewTask, SCHEMA_MAJOR, Task, TaskError, TaskList, TaskPatch, create_task, delete_task,
-    restore_task, update_task,
+    Due, NewTask, Origin, SCHEMA_MAJOR, Task, TaskError, TaskList, TaskPatch, create_task,
+    delete_task, restore_task, update_task,
 };
 
 /// Most characters of a title.
@@ -544,6 +544,7 @@ impl TaskCall {
                         DueArg::Set(text) => Some(Some(due(&text)?)),
                     },
                     done: a.done,
+                    origin: None,
                     list_id: None,
                     sort_key: None,
                 };
@@ -717,6 +718,8 @@ fn task_json(t: &Task) -> Json {
         "title": t.title,
         "notes": t.notes,
         "due": t.due.as_ref().map(ToString::to_string),
+        // Foreign text like title and notes: the sender of a mail chose its Message-ID.
+        "origin": t.origin.as_ref().map(Origin::uri),
         "done": t.done,
         "trashed": t.is_deleted(),
         "read_only": t.read_only(),
@@ -819,6 +822,9 @@ pub fn execute<S: DocStore + OutboxStore, L: Seal>(
                 title: title.clone(),
                 notes: notes.clone(),
                 due: due.clone(),
+                // A tool never sets it: the app knows where a task came from, a model could be
+                // talked into a false one.
+                origin: None,
             };
             create_task(replica, &new, ctx.at).map_err(|e| tool_error(e, id))?;
             Ok(json!({ "id": id, "changed": true }))

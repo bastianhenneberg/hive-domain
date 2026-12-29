@@ -8,6 +8,8 @@ pub const NOTES: &str = "notes";
 pub const LIST_ID: &str = "list_id";
 pub const SORT_KEY: &str = "sort_key";
 pub const DUE: &str = "due";
+/// Where the task came from, as a URI.
+pub const ORIGIN: &str = "origin";
 pub const DONE: &str = "done";
 pub const DELETED_AT: &str = "deleted_at";
 pub const DELETED_BY: &str = "deleted_by";
@@ -26,6 +28,7 @@ pub const TASK_FIELDS: &[&str] = &[
     LIST_ID,
     SORT_KEY,
     DUE,
+    ORIGIN,
     DONE,
     DELETED_AT,
     DELETED_BY,

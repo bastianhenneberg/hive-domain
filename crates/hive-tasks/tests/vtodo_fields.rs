@@ -44,6 +44,7 @@ fn task() -> NewTask {
         title: "Milch".into(),
         notes: String::new(),
         due: None,
+        origin: None,
     }
 }
 

@@ -11,6 +11,7 @@
 
 mod fields;
 mod list;
+mod origin;
 mod task;
 #[cfg(feature = "tools")]
 pub mod tools;
@@ -19,6 +20,7 @@ mod vtodo;
 /// When a task is due: the shared iCalendar time value of `hive-time`, under its task name.
 pub use hive_time::TimeValue as Due;
 pub use list::{NewList, TaskList, create_list, delete_list, load_list};
+pub use origin::{MessageId, Origin, OriginError, OriginUri};
 pub use task::{
     ConflictHint, HintField, NewTask, Task, TaskError, TaskPatch, conflict_hints, create_task,
     delete_task, load_task, move_task, restore_task, update_task,
