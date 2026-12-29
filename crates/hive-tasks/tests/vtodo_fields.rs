@@ -6,7 +6,7 @@
 use hive_sync::doc::{Actor, Edit, MemoryStore, Replica, Value};
 use hive_sync::envelope::{DocumentId, NoSeal, Space};
 use hive_tasks::{
-    NewList, NewTask, apply_vtodo, create_list, create_task, from_vtodo, load_task, to_vtodo,
+    NewList, NewTask, Types, apply_vtodo, create_list, create_task, from_vtodo, load_task, to_vtodo,
 };
 use jiff::Timestamp;
 
@@ -45,13 +45,14 @@ fn task() -> NewTask {
         notes: String::new(),
         due: None,
         origin: None,
+        ..NewTask::new(id(0), Space::Local, id(0), "", "")
     }
 }
 
 #[test]
 fn unknown_field_with_dash_survives_vtodo_roundtrip() {
     let mut a = device(1);
-    create_task(&mut a, &task(), at(1)).unwrap();
+    create_task(&mut a, &task(), &Types::standard(), at(1)).unwrap();
     // A newer app writes fields whose names the first tasks form could not carry.
     a.edit(
         id(2),
@@ -89,7 +90,7 @@ fn unknown_field_with_dash_survives_vtodo_roundtrip() {
 #[test]
 fn old_vtodo_field_form_still_reads() {
     let mut a = device(1);
-    create_task(&mut a, &task(), at(1)).unwrap();
+    create_task(&mut a, &task(), &Types::standard(), at(1)).unwrap();
     let text = to_vtodo(&load_task(&a, id(2)).unwrap());
     // As the first tasks form wrote `foo_bar` and `priority` (lower-case names also read).
     let old = text.replace(

@@ -6,7 +6,7 @@
 use hive_sync::doc::{Actor, MemoryStore, Replica};
 use hive_sync::envelope::{DocumentId, NoSeal, Space};
 use hive_tasks::{
-    Due, NewList, NewTask, TaskError, TaskPatch, create_list, create_task, update_task,
+    Due, NewList, NewTask, TaskError, TaskPatch, Types, create_list, create_task, update_task,
 };
 use jiff::{Timestamp, civil::date};
 
@@ -43,19 +43,20 @@ fn zoned_due_with_invalid_tzid_is_rejected() {
         notes: String::new(),
         due: Some(bad.clone()),
         origin: None,
+        ..NewTask::new(id(0), Space::Local, id(0), "", "")
     };
     assert!(matches!(
-        create_task(&mut r, &task, at),
+        create_task(&mut r, &task, &Types::standard(), at),
         Err(TaskError::InvalidDue(_))
     ));
     task.due = None;
-    create_task(&mut r, &task, at).unwrap();
+    create_task(&mut r, &task, &Types::standard(), at).unwrap();
     let patch = TaskPatch {
         due: Some(Some(bad)),
         ..TaskPatch::default()
     };
     assert!(matches!(
-        update_task(&mut r, id(2), &patch, at),
+        update_task(&mut r, id(2), &patch, &Types::standard(), at),
         Err(TaskError::InvalidDue(_))
     ));
     let good = TaskPatch {
@@ -65,5 +66,9 @@ fn zoned_due_with_invalid_tzid_is_rejected() {
         })),
         ..TaskPatch::default()
     };
-    assert!(update_task(&mut r, id(2), &good, at).unwrap().is_some());
+    assert!(
+        update_task(&mut r, id(2), &good, &Types::standard(), at)
+            .unwrap()
+            .is_some()
+    );
 }

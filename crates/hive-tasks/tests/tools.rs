@@ -16,7 +16,7 @@ use hive_tasks::tools::{
     Known, LIST_MAX, Summary, TOOLS, TaskCall, execute, sort_key_between, summarize,
 };
 use hive_tasks::{
-    MessageId, NewList, NewTask, Origin, TaskPatch, create_list, create_task, load_task,
+    MessageId, NewList, NewTask, Origin, TaskPatch, Types, create_list, create_task, load_task,
     update_task,
 };
 use jiff::Timestamp;
@@ -65,8 +65,9 @@ fn desk() -> Device {
         notes: "Belege".into(),
         due: None,
         origin: None,
+        ..NewTask::new(id(0), Space::Local, id(0), "", "")
     };
-    create_task(&mut d, &task, at(2)).unwrap();
+    create_task(&mut d, &task, &Types::standard(), at(2)).unwrap();
     d
 }
 
@@ -80,7 +81,7 @@ fn call(d: &mut Device, name: &str, args: Json, new: u8) -> Result<Json, ToolErr
         by: "agent",
         new_id: id(new),
     };
-    execute(&call, d, &known, &ctx)
+    execute(&call, d, &known, &Types::standard(), &ctx)
 }
 
 fn ok(d: &mut Device, name: &str, args: Json, new: u8) -> Json {
@@ -322,8 +323,9 @@ fn a_missing_or_foreign_record_is_not_found() {
         notes: String::new(),
         due: None,
         origin: None,
+        ..NewTask::new(id(0), Space::Local, id(0), "", "")
     };
-    create_task(&mut d, &task, at(3)).unwrap();
+    create_task(&mut d, &task, &Types::standard(), at(3)).unwrap();
     assert!(matches!(
         call(&mut d, "tasks_get", json!({ "id": id(40) }), 0),
         Err(ToolError::NotFound(_))
@@ -374,7 +376,7 @@ fn a_model_sees_the_origin_but_cannot_set_it() {
         origin: Some(Some(Origin::Mail(MessageId::new(id_of_mail).unwrap()))),
         ..TaskPatch::default()
     };
-    update_task(&mut d, id(OLD), &patch, at(50)).unwrap();
+    update_task(&mut d, id(OLD), &patch, &Types::standard(), at(50)).unwrap();
     let answer = ok(&mut d, "tasks_get", json!({ "id": id(OLD) }), 41);
     assert_eq!(
         answer["origin"],
@@ -468,4 +470,78 @@ fn a_position_is_found_between_any_two_keys() {
         high = sort_key_between(&low, Some(&high)).unwrap();
     }
     assert!(low < high);
+}
+
+#[test]
+fn a_model_sets_status_priority_and_parent() {
+    let mut d = desk();
+    let sub = json!({"list_id": id(HOME), "title": "Beleg", "parent_id": id(OLD),
+        "priority": "high", "status": "waiting"});
+    ok(&mut d, "tasks_create", sub, 70);
+    let got = ok(&mut d, "tasks_get", json!({"id": id(70)}), 0);
+    assert_eq!(
+        (
+            &got["status"],
+            &got["priority"],
+            &got["parent_id"],
+            &got["type"]
+        ),
+        (
+            &json!("waiting"),
+            &json!("high"),
+            &json!(id(OLD)),
+            &Json::Null
+        )
+    );
+    let clear = json!({"id": id(70), "priority": null, "parent_id": null, "status": "cancelled"});
+    ok(&mut d, "tasks_update", clear, 0);
+    let list = ok(&mut d, "tasks_list", json!({"status": "done"}), 0);
+    let row = &list["tasks"][0];
+    assert_eq!(
+        (
+            &row["status"],
+            &row["priority"],
+            &row["parent_id"],
+            &row["done"]
+        ),
+        (&json!("cancelled"), &Json::Null, &Json::Null, &json!(true))
+    );
+}
+
+#[test]
+fn a_model_cannot_name_what_is_not_there_or_not_its_business() {
+    let mut d = desk();
+    for args in [
+        json!({"id": id(OLD), "status": "someday"}),
+        json!({"id": id(OLD), "priority": "extreme"}),
+        json!({"id": id(OLD), "done": true, "status": "done"}),
+        json!({"id": id(OLD), "parent_id": id(OLD)}),
+        json!({"id": id(OLD), "type": "mail"}),
+        json!({"id": id(OLD), "data": {}}),
+        json!({"id": id(OLD), "stage": "sent"}),
+    ] {
+        let result = call(&mut d, "tasks_update", args.clone(), 0);
+        assert!(
+            matches!(result, Err(ToolError::InvalidArguments(_))),
+            "{args}: {result:?}"
+        );
+    }
+    let missing = json!({"id": id(OLD), "parent_id": id(99)});
+    let result = call(&mut d, "tasks_update", missing, 0);
+    assert!(matches!(result, Err(ToolError::NotFound(i)) if i == id(99)));
+}
+
+/// A server keeps summaries; those from before 0.9 have no status.
+#[test]
+fn a_summary_from_before_0_9_still_reads() {
+    let old = json!({"kind": "task", "id": id(OLD), "list_id": id(HOME), "sort_key": "a",
+        "title": "Steuer", "due": null, "done": false, "trashed": false, "read_only": false,
+        "updated_at": null});
+    let Summary::Task(t) = serde_json::from_value(old).unwrap() else {
+        panic!("not a task");
+    };
+    assert_eq!(
+        (t.status.as_str(), t.priority, t.parent_id),
+        ("", None, None)
+    );
 }

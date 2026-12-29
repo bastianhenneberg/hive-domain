@@ -9,6 +9,9 @@ const MESSAGE_ID_MAX: usize = 998;
 /// Longest URI in bytes: the longest Message-ID with every byte encoded, after `mid:`.
 const URI_MAX: usize = 4 + 3 * MESSAGE_ID_MAX;
 
+const FINGERPRINT_SCHEME: &str = "mail-sha256";
+const UNLINKED: &str = "mail-unlinked:unknown";
+
 /// Why a text is no origin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -25,17 +28,25 @@ pub enum OriginError {
     /// Not of the form `scheme:rest`.
     #[error("not a URI")]
     NotAUri,
+    /// Not 64 lower-case hexadecimal digits.
+    #[error("not a SHA-256 fingerprint")]
+    Fingerprint,
 }
 
 /// Where a task came from. Stored as a URI in the field `origin`.
 ///
 /// It may have been written by another device, by a newer app or by an import, so its form and
-/// length are checked on reading too. Only [`Origin::Mail`] may be opened.
+/// length are checked on reading too. Only a mail may be opened, by looking it up.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Origin {
     /// A mail, stored as `mid:<Message-ID>` (RFC 2392). Look it up among the person's mails.
     Mail(MessageId),
+    /// A mail without a Message-ID, stored as `mail-sha256:<fingerprint>`.
+    MailFingerprint(MailFingerprint),
+    /// A mail nobody can look up again, stored as `mail-unlinked:unknown`: it has no Message-ID
+    /// and its source was not at hand.
+    MailUnlinked,
     /// A kind this version does not know. Keep it, but **never open it**: see [`OriginUri`].
     Other(OriginUri),
 }
@@ -54,6 +65,12 @@ impl Origin {
         if scheme.eq_ignore_ascii_case("mid") && !rest.contains('/') {
             return Ok(Self::Mail(MessageId::new(&decode(rest)?)?));
         }
+        if scheme.eq_ignore_ascii_case(FINGERPRINT_SCHEME) {
+            return MailFingerprint::new(rest).map(Self::MailFingerprint);
+        }
+        if uri.eq_ignore_ascii_case(UNLINKED) {
+            return Ok(Self::MailUnlinked);
+        }
         OriginUri::new(uri).map(Self::Other)
     }
 
@@ -62,6 +79,8 @@ impl Origin {
     pub fn uri(&self) -> String {
         match self {
             Self::Mail(id) => format!("mid:{}", encode(id.as_str())),
+            Self::MailFingerprint(print) => format!("{FINGERPRINT_SCHEME}:{}", print.as_str()),
+            Self::MailUnlinked => UNLINKED.to_owned(),
             Self::Other(uri) => uri.0.clone(),
         }
     }
@@ -103,6 +122,31 @@ impl MessageId {
     }
 
     /// The Message-ID without angle brackets.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The SHA-256 of a mail's source as it was received, as 64 lower-case hexadecimal digits: names
+/// a mail that has no Message-ID.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MailFingerprint(String);
+
+impl MailFingerprint {
+    /// Check a fingerprint.
+    ///
+    /// # Errors
+    /// [`OriginError::Fingerprint`].
+    pub fn new(hex: &str) -> Result<Self, OriginError> {
+        if hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            Ok(Self(hex.to_owned()))
+        } else {
+            Err(OriginError::Fingerprint)
+        }
+    }
+
+    /// The digits.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

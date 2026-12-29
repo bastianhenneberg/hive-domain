@@ -19,8 +19,8 @@ use crate::fields::{KIND_LIST, KIND_TASK};
 use crate::list::read_list;
 use crate::task::read_task;
 use crate::{
-    Due, NewTask, Origin, SCHEMA_MAJOR, Task, TaskError, TaskList, TaskPatch, create_task,
-    delete_task, restore_task, update_task,
+    Due, NewTask, Origin, Priority, SCHEMA_MAJOR, Status as TaskStatus, Task, TaskError, TaskList,
+    TaskPatch, Types, create_task, delete_task, restore_task, update_task,
 };
 
 /// Most characters of a title.
@@ -56,7 +56,7 @@ pub const TOOLS: &[ToolSpec] = &[
     },
     ToolSpec {
         name: "tasks_update",
-        description: "Change a task's title, notes, due date or done state. Leave out what stays; a due date of null removes it.",
+        description: "Change a task's title, notes, due date, status, priority or parent. Leave out what stays; null removes a due date, a priority or a parent.",
         effect: Effect::ChangeOwn,
         input_schema: update_schema,
     },
@@ -86,6 +86,7 @@ pub const TOOLS: &[ToolSpec] = &[
     },
 ];
 
+const PARENT_TEXT: &str = "Make it a subtask of this task.";
 const DUE_TEXT: &str = "Due date: 2026-12-24, 2026-12-24T09:00:00, 2026-12-24T09:00:00[Europe/Berlin] or 2026-12-24T09:00:00Z";
 
 fn id_schema() -> Json {
@@ -118,7 +119,10 @@ fn create_schema() -> Json {
             "list_id": { "type": "string", "format": "uuid" },
             "title": { "type": "string", "minLength": 1, "maxLength": TITLE_MAX },
             "notes": { "type": "string", "maxLength": NOTES_MAX },
-            "due": { "type": "string", "description": DUE_TEXT }
+            "due": { "type": "string", "description": DUE_TEXT },
+            "status": { "type": "string", "enum": statuses(), "default": "open" },
+            "priority": { "type": "string", "enum": priorities() },
+            "parent_id": { "type": "string", "format": "uuid", "description": PARENT_TEXT }
         },
         "required": ["list_id", "title"],
         "additionalProperties": false
@@ -133,12 +137,23 @@ fn update_schema() -> Json {
             "title": { "type": "string", "minLength": 1, "maxLength": TITLE_MAX },
             "notes": { "type": "string", "maxLength": NOTES_MAX },
             "due": { "type": ["string", "null"], "description": DUE_TEXT },
-            "done": { "type": "boolean" }
+            "done": { "type": "boolean", "description": "Tick it off or open it again. Not together with status." },
+            "status": { "type": "string", "enum": statuses() },
+            "priority": { "type": ["string", "null"], "enum": priorities().into_iter().map(Json::from).chain([Json::Null]).collect::<Vec<_>>() },
+            "parent_id": { "type": ["string", "null"], "format": "uuid", "description": PARENT_TEXT }
         },
         "required": ["id"],
         "minProperties": 2,
         "additionalProperties": false
     })
+}
+
+fn statuses() -> Vec<String> {
+    TaskStatus::KNOWN.map(|s| s.as_str().to_owned()).to_vec()
+}
+
+fn priorities() -> Vec<String> {
+    Priority::KNOWN.map(|p| p.as_str().to_owned()).to_vec()
 }
 
 fn move_schema() -> Json {
@@ -175,8 +190,17 @@ pub struct TaskSummary {
     pub title: String,
     /// Due date in the document form.
     pub due: Option<String>,
-    /// Done.
+    /// Finished: done or cancelled.
     pub done: bool,
+    /// Where it stands. Empty in a summary kept since before 0.9: then only `done` says it.
+    #[serde(default)]
+    pub status: String,
+    /// Priority.
+    #[serde(default)]
+    pub priority: Option<String>,
+    /// The task it is a subtask of.
+    #[serde(default)]
+    pub parent_id: Option<DocumentId>,
     /// In the trash.
     pub trashed: bool,
     /// Written by a newer app: may only be read.
@@ -194,6 +218,9 @@ impl From<&Task> for TaskSummary {
             title: t.title.clone(),
             due: t.due.as_ref().map(ToString::to_string),
             done: t.done,
+            status: t.status.as_str().to_owned(),
+            priority: t.priority.as_ref().map(|p| p.as_str().to_owned()),
+            parent_id: t.parent_id,
             trashed: t.is_deleted(),
             read_only: t.read_only(),
             updated_at: t.updated_at,
@@ -235,7 +262,8 @@ pub enum Summary {
     List(ListSummary),
 }
 
-/// Whether a document kind belongs to this module (`task`, `list`).
+/// Whether documents of a kind are what these tools work on (`task`, `list`). Types and settings
+/// are not: no tool reads or changes them.
 #[must_use]
 pub fn is_own_kind(kind: &str) -> bool {
     kind == KIND_TASK || kind == KIND_LIST
@@ -369,6 +397,12 @@ struct CreateArgs {
     notes: String,
     #[serde(default)]
     due: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    priority: Option<String>,
+    #[serde(default)]
+    parent_id: Option<DocumentId>,
 }
 
 #[derive(Deserialize)]
@@ -380,9 +414,15 @@ struct UpdateArgs {
     #[serde(default)]
     notes: Option<String>,
     #[serde(default)]
-    due: DueArg,
+    due: Arg<String>,
     #[serde(default)]
     done: Option<bool>,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    priority: Arg<String>,
+    #[serde(default)]
+    parent_id: Arg<DocumentId>,
 }
 
 #[derive(Deserialize)]
@@ -401,18 +441,36 @@ struct ListsArgs {
     trashed: bool,
 }
 
-/// The due date of an update: left out keeps it, `null` removes it.
+/// A field of an update: left out keeps it, `null` removes it.
 #[derive(Default)]
-enum DueArg {
+enum Arg<T> {
     #[default]
     Keep,
     Clear,
-    Set(String),
+    Set(T),
 }
 
-impl<'de> Deserialize<'de> for DueArg {
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Arg<T> {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(Option::<String>::deserialize(d)?.map_or(Self::Clear, Self::Set))
+        Ok(Option::<T>::deserialize(d)?.map_or(Self::Clear, Self::Set))
+    }
+}
+
+impl<T> Arg<T> {
+    /// As a patch has it.
+    #[expect(
+        clippy::option_option,
+        reason = "the form of a patch: keep, empty, set"
+    )]
+    fn change<U>(
+        self,
+        read: impl FnOnce(T) -> Result<U, ToolError>,
+    ) -> Result<Option<Option<U>>, ToolError> {
+        Ok(match self {
+            Self::Keep => None,
+            Self::Clear => Some(None),
+            Self::Set(value) => Some(Some(read(value)?)),
+        })
     }
 }
 
@@ -434,9 +492,15 @@ pub enum TaskCall {
         notes: String,
         /// Due date.
         due: Option<Due>,
+        /// Status.
+        status: TaskStatus,
+        /// Priority.
+        priority: Option<Priority>,
+        /// The task it is a subtask of.
+        parent_id: Option<DocumentId>,
     },
     /// `tasks_update`.
-    Update(DocumentId, TaskPatch),
+    Update(DocumentId, Box<TaskPatch>),
     /// `tasks_move`.
     Move {
         /// Task.
@@ -496,6 +560,20 @@ fn due(text: &str) -> Result<Due, ToolError> {
     Ok(due)
 }
 
+fn status(key: &str) -> Result<TaskStatus, ToolError> {
+    let status = TaskStatus::from_key(key);
+    status.is_known().then_some(status).ok_or_else(|| {
+        ToolError::InvalidArguments(format!("status is one of {}", statuses().join(", ")))
+    })
+}
+
+fn priority(key: &str) -> Result<Priority, ToolError> {
+    let priority = Priority::from_key(key);
+    priority.is_known().then_some(priority).ok_or_else(|| {
+        ToolError::InvalidArguments(format!("priority is one of {}", priorities().join(", ")))
+    })
+}
+
 impl TaskCall {
     /// Parse a call by tool name and JSON arguments.
     ///
@@ -525,6 +603,14 @@ impl TaskCall {
                     title: a.title,
                     notes: a.notes,
                     due: a.due.as_deref().map(due).transpose()?,
+                    status: a
+                        .status
+                        .as_deref()
+                        .map(status)
+                        .transpose()?
+                        .unwrap_or_default(),
+                    priority: a.priority.as_deref().map(priority).transpose()?,
+                    parent_id: a.parent_id,
                 }
             }
             "tasks_update" => {
@@ -535,25 +621,28 @@ impl TaskCall {
                 if let Some(n) = &a.notes {
                     notes(n)?;
                 }
+                if a.done.is_some() && a.status.is_some() {
+                    return Err(ToolError::InvalidArguments(
+                        "name either done or status".into(),
+                    ));
+                }
                 let patch = TaskPatch {
                     title: a.title,
                     notes: a.notes,
-                    due: match a.due {
-                        DueArg::Keep => None,
-                        DueArg::Clear => Some(None),
-                        DueArg::Set(text) => Some(Some(due(&text)?)),
-                    },
+                    due: a.due.change(|text| due(&text))?,
                     done: a.done,
-                    origin: None,
-                    list_id: None,
-                    sort_key: None,
+                    status: a.status.as_deref().map(status).transpose()?,
+                    priority: a.priority.change(|key| priority(&key))?,
+                    parent_id: a.parent_id.change(Ok)?,
+                    ..TaskPatch::default()
                 };
                 if patch == TaskPatch::default() {
                     return Err(ToolError::InvalidArguments(
-                        "name at least one of title, notes, due, done".into(),
+                        "name at least one of title, notes, due, done, status, priority, parent_id"
+                            .into(),
                     ));
                 }
-                Self::Update(a.id, patch)
+                Self::Update(a.id, Box::new(patch))
             }
             "tasks_move" => {
                 let a: MoveArgs = args(arguments)?;
@@ -608,15 +697,22 @@ impl TaskCall {
 
     /// The documents [`execute`] opens: a caller that keeps documents elsewhere loads these
     /// (and nothing else) into the replica first. Listing needs none.
+    ///
+    /// A new parent is among them. The tasks above it are not known here: a caller that wants a
+    /// circle through several tasks refused loads those too. One that slips through does no harm,
+    /// [`shown_parents`](crate::shown_parents) breaks it the same way everywhere.
     #[must_use]
     pub fn documents(&self) -> Vec<DocumentId> {
         match self {
-            Self::List(_) | Self::Lists { .. } | Self::Create { .. } => Vec::new(),
-            Self::Get(id)
-            | Self::Update(id, _)
-            | Self::Move { id, .. }
-            | Self::Trash(id)
-            | Self::Restore(id) => vec![*id],
+            Self::List(_) | Self::Lists { .. } => Vec::new(),
+            Self::Create { parent_id, .. } => parent_id.iter().copied().collect(),
+            Self::Update(id, patch) => {
+                let parent = patch.parent_id.flatten().filter(|p| p != id);
+                std::iter::once(*id).chain(parent).collect()
+            }
+            Self::Get(id) | Self::Move { id, .. } | Self::Trash(id) | Self::Restore(id) => {
+                vec![*id]
+            }
         }
     }
 
@@ -721,6 +817,10 @@ fn task_json(t: &Task) -> Json {
         // Foreign text like title and notes: the sender of a mail chose its Message-ID.
         "origin": t.origin.as_ref().map(Origin::uri),
         "done": t.done,
+        "status": t.status.as_str(),
+        "priority": t.priority.as_ref().map(Priority::as_str),
+        "parent_id": t.parent_id,
+        "type": t.type_key.as_ref().map(ToString::to_string),
         "trashed": t.is_deleted(),
         "read_only": t.read_only(),
         "created_at": t.created_at,
@@ -736,7 +836,10 @@ fn tool_error(e: TaskError, id: DocumentId) -> ToolError {
         TaskError::ReadOnly(id, _) => ToolError::ReadOnly(id),
         TaskError::InvalidDue(e) => ToolError::InvalidArguments(format!("due: {e}")),
         TaskError::Invalid(m) => ToolError::InvalidArguments(m),
-        e @ TaskError::Sync(_) => ToolError::internal(e),
+        TaskError::Refused(why) => ToolError::InvalidArguments(why.to_string()),
+        e @ (TaskError::Sync(_) | TaskError::Type(_) | TaskError::Weight(_)) => {
+            ToolError::internal(e)
+        }
     }
 }
 
@@ -745,6 +848,16 @@ fn live_list(known: &Known, id: DocumentId) -> Result<(), ToolError> {
     match known.list(id) {
         None => Err(ToolError::NotFound(id)),
         Some(l) if l.trashed => Err(ToolError::Trashed(id)),
+        Some(_) => Ok(()),
+    }
+}
+
+/// The live task another one may be put under.
+fn live_parent(known: &Known, id: Option<DocumentId>) -> Result<(), ToolError> {
+    let Some(id) = id else { return Ok(()) };
+    match known.task(id) {
+        None => Err(ToolError::NotFound(id)),
+        Some(t) if t.trashed => Err(ToolError::Trashed(id)),
         Some(_) => Ok(()),
     }
 }
@@ -784,7 +897,8 @@ fn changed(id: DocumentId, changed: bool) -> Json {
 
 /// Run a call. Listing runs on `known` alone; the other calls open their documents in
 /// `replica` (see [`TaskCall::documents`]) and write there, which puts the changes into its
-/// outbox.
+/// outbox. `types` are those in force in the space; a change that breaks the rules of a task's
+/// type is refused.
 ///
 /// # Errors
 /// [`ToolError`]: the model's to fix, but [`ToolError::Internal`].
@@ -792,6 +906,7 @@ pub fn execute<S: DocStore + OutboxStore, L: Seal>(
     call: &TaskCall,
     replica: &mut Replica<S, L>,
     known: &Known,
+    types: &Types,
     ctx: &ToolContext<'_>,
 ) -> Result<Json, ToolError> {
     let load = |replica: &Replica<S, L>, id| {
@@ -811,29 +926,33 @@ pub fn execute<S: DocStore + OutboxStore, L: Seal>(
             title,
             notes,
             due,
+            status,
+            priority,
+            parent_id,
         } => {
             live_list(known, *list_id)?;
+            live_parent(known, *parent_id)?;
             let id = ctx.new_id;
+            let sort_key = position(known, *list_id, id, None)?;
+            // A tool never sets origin or type: the app knows where a task came from, a model
+            // could be talked into a false one.
             let new = NewTask {
-                id,
-                space: ctx.space.clone(),
-                list_id: *list_id,
-                sort_key: position(known, *list_id, id, None)?,
-                title: title.clone(),
                 notes: notes.clone(),
                 due: due.clone(),
-                // A tool never sets it: the app knows where a task came from, a model could be
-                // talked into a false one.
-                origin: None,
+                status: status.clone(),
+                priority: priority.clone(),
+                parent_id: *parent_id,
+                ..NewTask::new(id, ctx.space.clone(), *list_id, sort_key, title.clone())
             };
-            create_task(replica, &new, ctx.at).map_err(|e| tool_error(e, id))?;
+            create_task(replica, &new, types, ctx.at).map_err(|e| tool_error(e, id))?;
             Ok(json!({ "id": id, "changed": true }))
         }
         TaskCall::Update(id, patch) => {
             let task = load(replica, *id)?;
             writable(&task)?;
+            live_parent(known, patch.parent_id.flatten())?;
             let change =
-                update_task(replica, *id, patch, ctx.at).map_err(|e| tool_error(e, *id))?;
+                update_task(replica, *id, patch, types, ctx.at).map_err(|e| tool_error(e, *id))?;
             Ok(changed(*id, change.is_some()))
         }
         TaskCall::Move { id, list_id, after } => {
@@ -846,7 +965,7 @@ pub fn execute<S: DocStore + OutboxStore, L: Seal>(
                 ..TaskPatch::default()
             };
             let change =
-                update_task(replica, *id, &patch, ctx.at).map_err(|e| tool_error(e, *id))?;
+                update_task(replica, *id, &patch, types, ctx.at).map_err(|e| tool_error(e, *id))?;
             Ok(changed(*id, change.is_some()))
         }
         TaskCall::Trash(id) => {

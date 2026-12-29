@@ -11,9 +11,9 @@ use hive_sync::envelope::{
     Space,
 };
 use hive_tasks::{
-    Due, HintField, ListPatch, NewList, NewTask, TaskError, TaskPatch, apply_vtodo, conflict_hints,
-    create_list, create_task, delete_list, delete_task, from_vtodo, load_list, load_task,
-    move_task, restore_list, restore_task, to_vtodo, update_list, update_task,
+    Due, HintField, ListPatch, NewList, NewTask, TaskError, TaskPatch, Types, apply_vtodo,
+    conflict_hints, create_list, create_task, delete_list, delete_task, from_vtodo, load_list,
+    load_task, move_task, restore_list, restore_task, to_vtodo, update_list, update_task,
 };
 use jiff::{Timestamp, civil::date};
 
@@ -80,8 +80,9 @@ impl Pair {
             notes: "Belege sammeln.".into(),
             due: None,
             origin: None,
+            ..NewTask::new(id(0), Space::Local, id(0), "", "")
         };
-        create_task(&mut desk, &task, at(2)).unwrap();
+        create_task(&mut desk, &task, &Types::standard(), at(2)).unwrap();
         let mut pair = Self {
             desk,
             phone: device(0xbb),
@@ -163,8 +164,22 @@ fn case1_same_field() {
         title: Some("Steuererklärung (Handy)".into()),
         ..patch()
     };
-    update_task(&mut p.desk, id(TASK), &desk_title, at(10)).unwrap();
-    update_task(&mut p.phone, id(TASK), &phone_title, at(11)).unwrap();
+    update_task(
+        &mut p.desk,
+        id(TASK),
+        &desk_title,
+        &Types::standard(),
+        at(10),
+    )
+    .unwrap();
+    update_task(
+        &mut p.phone,
+        id(TASK),
+        &phone_title,
+        &Types::standard(),
+        at(11),
+    )
+    .unwrap();
     let (on_desk, on_phone) = p.sync();
     let task = p.same_task();
     assert!(
@@ -192,6 +207,7 @@ fn case1_same_field() {
             title: Some(other.clone()),
             ..patch()
         },
+        &Types::standard(),
         at(12),
     )
     .unwrap();
@@ -209,7 +225,7 @@ fn case2_delete_vs_edit() {
         notes: Some("Belege sammeln. Handy: Quittung vom Arzt.".into()),
         ..patch()
     };
-    update_task(&mut p.phone, id(TASK), &edit, at(11)).unwrap();
+    update_task(&mut p.phone, id(TASK), &edit, &Types::standard(), at(11)).unwrap();
     p.sync();
     let task = p.same_task();
     assert_eq!(task.deleted_at, Some(at(10)));
@@ -235,6 +251,7 @@ fn case3_move_vs_rename() {
             title: Some("Steuer umbenannt".into()),
             ..patch()
         },
+        &Types::standard(),
         at(11),
     )
     .unwrap();
@@ -262,6 +279,7 @@ fn case4_old_app_vs_new_app() {
             title: Some("von alter App".into()),
             ..patch()
         },
+        &Types::standard(),
         at(11),
     )
     .unwrap();
@@ -282,6 +300,7 @@ fn case5_notes_text() {
             notes: Some("Belege sammeln. Bis Freitag.".into()),
             ..patch()
         },
+        &Types::standard(),
         at(10),
     )
     .unwrap();
@@ -292,6 +311,7 @@ fn case5_notes_text() {
             notes: Some("Handy: Quittungen sammeln.".into()),
             ..patch()
         },
+        &Types::standard(),
         at(11),
     )
     .unwrap();
@@ -320,6 +340,7 @@ fn hint_for_due_conflict() {
             due: Some(Some(d1.clone())),
             ..patch()
         },
+        &Types::standard(),
         at(10),
     )
     .unwrap();
@@ -330,6 +351,7 @@ fn hint_for_due_conflict() {
             due: Some(Some(d2.clone())),
             ..patch()
         },
+        &Types::standard(),
         at(11),
     )
     .unwrap();
@@ -354,6 +376,7 @@ fn no_hint_for_done_conflict() {
             done: Some(true),
             ..patch()
         },
+        &Types::standard(),
         at(10),
     )
     .unwrap();
@@ -364,6 +387,7 @@ fn no_hint_for_done_conflict() {
             done: Some(true),
             ..patch()
         },
+        &Types::standard(),
         at(11),
     )
     .unwrap();
@@ -374,6 +398,7 @@ fn no_hint_for_done_conflict() {
             done: Some(false),
             ..patch()
         },
+        &Types::standard(),
         at(12),
     )
     .unwrap();
@@ -412,6 +437,7 @@ fn old_app_keeps_new_field() {
             done: Some(true),
             ..patch()
         },
+        &Types::standard(),
         at(11),
     )
     .unwrap();
@@ -457,6 +483,7 @@ fn higher_schema_major_is_read_only() {
             title: Some("x".into()),
             ..patch()
         },
+        &Types::standard(),
         at(2),
     )
     .unwrap_err();
@@ -505,8 +532,9 @@ fn vtodo_roundtrip_keeps_everything() {
             tzid: "Europe/Berlin".into(),
         }),
         origin: None,
+        ..NewTask::new(id(0), Space::Local, id(0), "", "")
     };
-    create_task(&mut desk, &task, at(1)).unwrap();
+    create_task(&mut desk, &task, &Types::standard(), at(1)).unwrap();
     let newer = [
         Edit::set("priority", Value::Int(2)),
         Edit::set("flagged", Value::Bool(false)),
@@ -595,7 +623,7 @@ fn vtodo_import_changes_only_differing_fields() {
         due: Some(Some(Due::Date(date(2026, 12, 31)))),
         ..patch()
     };
-    update_task(&mut p.desk, id(TASK), &newer, at(10)).unwrap();
+    update_task(&mut p.desk, id(TASK), &newer, &Types::standard(), at(10)).unwrap();
     // The old export comes back from a calendar with only the title changed.
     let from_php = exported.replace("SUMMARY:Steuer\r\n", "SUMMARY:Steuer (aus PHP)\r\n");
     assert_ne!(from_php, exported);
@@ -647,8 +675,9 @@ fn due_date_and_datetime_with_tzid_roundtrip() {
             notes: String::new(),
             due: Some(due.clone()),
             origin: None,
+            ..NewTask::new(id(0), Space::Local, id(0), "", "")
         };
-        create_task(&mut desk, &task, at(1)).unwrap();
+        create_task(&mut desk, &task, &Types::standard(), at(1)).unwrap();
         let ical = to_vtodo(&load_task(&desk, id(n)).unwrap());
         assert_eq!(from_vtodo(&ical).unwrap().due.as_ref(), Some(due), "{ical}");
     }
@@ -806,7 +835,7 @@ fn write_fixtures() {
         done: Some(true),
         ..patch()
     };
-    update_task(&mut p.desk, id(TASK), &edit, at(10)).unwrap();
+    update_task(&mut p.desk, id(TASK), &edit, &Types::standard(), at(10)).unwrap();
     update_task(
         &mut p.phone,
         id(TASK),
@@ -814,6 +843,7 @@ fn write_fixtures() {
             title: Some("Steuer (Handy)".into()),
             ..patch()
         },
+        &Types::standard(),
         at(11),
     )
     .unwrap();
@@ -824,6 +854,7 @@ fn write_fixtures() {
             title: Some("Steuer (Desktop)".into()),
             ..patch()
         },
+        &Types::standard(),
         at(12),
     )
     .unwrap();
@@ -916,8 +947,9 @@ fn records_made_without_a_server_join_the_space() {
         notes: String::new(),
         due: None,
         origin: None,
+        ..NewTask::new(id(0), Space::Local, id(0), "", "")
     };
-    create_task(&mut d, &task, at(2)).unwrap();
+    create_task(&mut d, &task, &Types::standard(), at(2)).unwrap();
     let adopted = d
         .adopt_local(&space(), Actor([2; 16]), &[&hive_tasks::REKEY], at(3))
         .unwrap();

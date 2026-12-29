@@ -3,7 +3,12 @@
 //! - `UID` is the task id.
 //! - Fields iCalendar has no property for go out as `X-HIVE-…`; unknown document fields as
 //!   `X-HIVE-FIELD-<NAME>` with `VALUE=TEXT|INTEGER|BOOLEAN`, so a round trip loses nothing.
-//! - Other properties of an imported VTODO (`X-APPLE-…`, `PRIORITY` …) are kept verbatim.
+//! - Status, priority, date of completion, parent, scheduled day and recurrence go out twice: as
+//!   the iCalendar property other programs know, and exactly as `X-HIVE-FIELD-…` with the
+//!   parameter `X-HIVE-STD=TRUE`. If the property says something else on import, another program
+//!   changed it, and it counts. Versions before 0.9 write the field without that parameter.
+//! - Other properties of an imported VTODO (`X-APPLE-…`, `CATEGORIES` …) are kept verbatim, and
+//!   so is one of those above until someone changes the value here.
 //! - The origin goes out as `X-HIVE-FIELD-ORIGIN`, the form v0.7.0 gives the field it does not
 //!   know. A mail also goes out as `URL:mid:…` for other programs, unless the task has a `URL`
 //!   of its own.
@@ -12,25 +17,45 @@
 //!   did not touch. Standard properties (`SUMMARY`, `DESCRIPTION`, `DUE`, `STATUS`) count when
 //!   missing (= empty); missing `X-HIVE-…` properties leave their field alone.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hive_sync::doc::{DocStore, DocView, Edit, Replica, Value};
 use hive_sync::envelope::{ChangeHash, DocumentId, OutboxStore, Seal, Space};
 use icalendar::parser::{Component, read_calendar, unfold};
 use jiff::Timestamp;
 
-use hive_record::ical::{FIELD_PREFIX, field_line, field_value, fold, line, parse_utc, utc};
+use hive_record::ical::{
+    FIELD_PREFIX, field_line, field_to_prop, field_value, fold, line, parse_utc, utc,
+};
 
 use crate::SCHEMA_MAJOR;
 use crate::fields::{
-    CREATED_AT, DELETED_AT, DELETED_BY, DONE, DUE, ICAL_EXTRA, KIND_TASK, LIST_ID, NOTES, ORIGIN,
-    SORT_KEY, TASK_FIELDS, TITLE, UPDATED_AT,
+    COMPLETED_AT, CREATED_AT, DELETED_AT, DELETED_BY, DONE, DUE, ICAL_EXTRA, KIND_TASK, LIST_ID,
+    NOTES, ORIGIN, PARENT_ID, PRIORITY, RRULE, SCHEDULED, SORT_KEY, STATUS, TASK_FIELDS, TITLE,
+    TYPE, UNTIL, UPDATED_AT, WAIT_UNTIL,
 };
+use crate::standard::STANDARDS;
 use crate::task::{
-    Task, TaskError, due_value, mail_of_url, ms, origin_value, read_ical_extra, read_origin,
-    url_of, write,
+    Task, TaskError, data_field, due_value, mail_of_url, ms, origin_value, read_ical_extra,
+    read_origin, stage_field, stored_status, url_of, write,
 };
-use crate::{Due, Origin};
+use crate::{Due, Origin, Status};
+
+/// Says that the standard property was written along with the exact field.
+const WITH_STANDARD: &str = "X-HIVE-STD";
+/// Fields that have their own form on import although they come as `X-HIVE-FIELD-…`.
+const EXACT: [&str; 10] = [
+    ORIGIN,
+    STATUS,
+    PRIORITY,
+    COMPLETED_AT,
+    PARENT_ID,
+    TYPE,
+    WAIT_UNTIL,
+    SCHEDULED,
+    UNTIL,
+    RRULE,
+];
 
 /// A parsed VTODO.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,8 +71,13 @@ pub struct VTodo {
     /// `X-HIVE-FIELD-ORIGIN`, else a `URL` naming a mail (`mid:`). `None` = neither is there,
     /// which leaves the origin alone; `Some(None)` = removed.
     pub origin: Option<Option<Origin>>,
-    /// `STATUS:COMPLETED`.
+    /// Finished: done or cancelled.
     pub done: bool,
+    /// The status, from `X-HIVE-FIELD-STATUS` and `STATUS` together.
+    pub status: Status,
+    /// `STATUS` alone says it. It has no word for `waiting`, so on import `NEEDS-ACTION` leaves
+    /// a waiting task alone.
+    pub status_is_rough: bool,
     /// `X-HIVE-SPACE`.
     pub space: Option<Space>,
     /// `X-HIVE-LIST-ID`.
@@ -66,17 +96,18 @@ pub struct VTodo {
     pub updated_at: Option<Timestamp>,
     /// `X-HIVE-HEADS`: the document state the export was made from.
     pub heads: Vec<ChangeHash>,
-    /// `X-HIVE-FIELD-<NAME>`: document fields this version does not know.
+    /// `X-HIVE-FIELD-<NAME>`: document fields as they are stored, known ones too if iCalendar has
+    /// no property for them or not an exact one.
     pub extra: BTreeMap<String, Value>,
     /// Other properties, as unfolded content lines.
     pub foreign: Vec<String>,
 }
 
 /// A document field of an `X-HIVE-FIELD-…` name, unless it is one this crate knows (those
-/// have their own properties; only the origin uses this form).
+/// have their own properties; only those in [`EXACT`] use this form).
 fn prop_to_field(name: &str) -> Option<String> {
     hive_record::ical::prop_to_field(name)
-        .filter(|f| f == ORIGIN || !TASK_FIELDS.contains(&f.as_str()))
+        .filter(|f| EXACT.contains(&f.as_str()) || !TASK_FIELDS.contains(&f.as_str()))
 }
 
 /// Export a task as a VCALENDAR with one VTODO.
@@ -106,15 +137,7 @@ pub fn to_vtodo(task: &Task) -> String {
         let form = due.to_ical();
         out.push_str(&line("DUE", &form.value, &form.params()));
     }
-    out.push_str(&line(
-        "STATUS",
-        if task.done {
-            "COMPLETED"
-        } else {
-            "NEEDS-ACTION"
-        },
-        &[],
-    ));
+    out.push_str(&line("STATUS", ical_status(&task.status), &[]));
     out.push_str(&line("X-HIVE-SPACE", &task.space.to_string(), &[]));
     if let Some(l) = task.list_id {
         out.push_str(&line("X-HIVE-LIST-ID", &l.to_string(), &[]));
@@ -165,6 +188,7 @@ pub fn to_vtodo(task: &Task) -> String {
             out.push_str(&fold(&format!("URL:{}", origin.uri())));
         }
     }
+    known_fields(task, &mut out);
     for (field, value) in &task.extra {
         out.push_str(&field_line(field, value));
     }
@@ -173,6 +197,79 @@ pub fn to_vtodo(task: &Task) -> String {
     }
     out.push_str("END:VTODO\r\nEND:VCALENDAR\r\n");
     out
+}
+
+fn ical_status(status: &Status) -> &'static str {
+    match status {
+        Status::InProgress => "IN-PROCESS",
+        Status::Done => "COMPLETED",
+        Status::Cancelled => "CANCELLED",
+        Status::Open | Status::Waiting | Status::Unknown(_) => "NEEDS-ACTION",
+    }
+}
+
+/// The status a `STATUS` of another program stands for.
+fn status_of(ical: &str) -> Status {
+    Status::KNOWN
+        .into_iter()
+        .find(|s| ical_status(s).eq_ignore_ascii_case(ical))
+        .unwrap_or_default()
+}
+
+/// The fields since 0.9: exact, and as the property other programs know where there is one.
+fn known_fields(task: &Task, out: &mut String) {
+    if task.status != Status::Open {
+        let status = Value::Str(task.status.as_str().to_owned());
+        out.push_str(&exact_line(STATUS, &status, true));
+    }
+    let text = |v: Option<String>| v.map(Value::Str);
+    let date = |d: &Option<Due>| text(d.as_ref().map(ToString::to_string));
+    let fields = [
+        (
+            PRIORITY,
+            text(task.priority.as_ref().map(|p| p.as_str().to_owned())),
+        ),
+        (COMPLETED_AT, task.completed_at.map(ms)),
+        (PARENT_ID, text(task.parent_id.map(|p| p.to_string()))),
+        (TYPE, text(task.type_key.as_ref().map(ToString::to_string))),
+        (WAIT_UNTIL, date(&task.wait_until)),
+        (SCHEDULED, date(&task.scheduled)),
+        (UNTIL, date(&task.until)),
+        (RRULE, text(task.rrule.clone())),
+    ];
+    for (field, value) in fields {
+        let Some(value) = value else { continue };
+        let standard = STANDARDS.iter().find(|s| s.field == field);
+        if standard.is_some_and(|s| s.find(&task.ical_extra).is_some()) {
+            // It was read from the kept line, and that goes out as it is.
+            continue;
+        }
+        let property = standard.and_then(|s| s.write(&value));
+        out.push_str(&exact_line(field, &value, property.is_some()));
+        out.push_str(&property.unwrap_or_default());
+    }
+    for (of_type, stage) in &task.stages {
+        let stage = Value::Str(stage.to_string());
+        out.push_str(&field_line(&stage_field(of_type), &stage));
+    }
+    for (of_type, data) in &task.data {
+        for (field, value) in data {
+            out.push_str(&field_line(&data_field(of_type, field), value));
+        }
+    }
+}
+
+fn exact_line(field: &str, value: &Value, with_standard: bool) -> String {
+    let (kind, text) = match value {
+        Value::Str(s) if with_standard => ("TEXT", s.clone()),
+        Value::Int(i) if with_standard => ("INTEGER", i.to_string()),
+        _ => return field_line(field, value),
+    };
+    line(
+        &field_to_prop(field),
+        &text,
+        &[("VALUE", kind), (WITH_STANDARD, "TRUE")],
+    )
 }
 
 fn find_vtodo<'a>(components: &'a [Component<'a>]) -> Option<&'a Component<'a>> {
@@ -210,6 +307,8 @@ pub fn from_vtodo(text: &str) -> Result<VTodo, TaskError> {
         due: None,
         origin: None,
         done: false,
+        status: Status::Open,
+        status_is_rough: true,
         space: None,
         list_id: None,
         sort_key: None,
@@ -223,6 +322,8 @@ pub fn from_vtodo(text: &str) -> Result<VTodo, TaskError> {
         foreign: Vec::new(),
     };
     let mut uid = None;
+    let mut ical = None;
+    let mut with_standard = BTreeSet::new();
     let mut created = None;
     let mut modified = None;
     for p in &todo.properties {
@@ -245,7 +346,7 @@ pub fn from_vtodo(text: &str) -> Result<VTodo, TaskError> {
                     Due::from_ical(val, is_date, tzid.as_deref()).map_err(|_| invalid("DUE"))?,
                 );
             }
-            "STATUS" => v.done = val.eq_ignore_ascii_case("COMPLETED"),
+            "STATUS" => ical = Some(val.to_owned()),
             "DTSTAMP" => {}
             "X-HIVE-HEADS" => {
                 v.heads = val
@@ -287,6 +388,9 @@ pub fn from_vtodo(text: &str) -> Result<VTodo, TaskError> {
             }
             _ if name.starts_with(FIELD_PREFIX) => {
                 let field = prop_to_field(&name).ok_or_else(|| invalid(&name))?;
+                if param(WITH_STANDARD).is_some() {
+                    with_standard.insert(field.clone());
+                }
                 let kind = param("VALUE");
                 let value = field_value(kind.as_deref(), param("X-HIVE-NULL").is_some(), val)
                     .ok_or_else(|| invalid(&name))?;
@@ -317,9 +421,69 @@ pub fn from_vtodo(text: &str) -> Result<VTodo, TaskError> {
     if let Some(origin @ Some(_)) = &v.origin {
         v.foreign.retain(|l| mail_of_url(l) != *origin);
     }
+    settle_status(&mut v, ical.as_deref(), with_standard.contains(STATUS));
+    settle_standards(&mut v, &with_standard);
     v.created_at = v.created_at.or(created);
     v.updated_at = v.updated_at.or(modified);
     Ok(v)
+}
+
+/// Bring `STATUS` and the exact status together.
+fn settle_status(v: &mut VTodo, ical: Option<&str>, with_standard: bool) {
+    let ical = ical.unwrap_or("NEEDS-ACTION");
+    let exact = match v.extra.get(STATUS) {
+        Some(Value::Str(key)) if !key.is_empty() => Status::from_key(key),
+        _ => {
+            v.status = status_of(ical);
+            v.done = v.status.is_terminal();
+            return;
+        }
+    };
+    v.extra.remove(STATUS);
+    let unchanged = ical_status(&exact).eq_ignore_ascii_case(ical);
+    let done = status_of(ical).is_terminal();
+    v.status_is_rough = false;
+    v.status = if unchanged {
+        exact
+    } else if with_standard || !matches!(status_of(ical), Status::Open | Status::Done) {
+        // Another program changed it.
+        status_of(ical)
+    } else {
+        // A version before 0.9 wrote both: `STATUS` is its `done`.
+        Status::of(done, Some(exact.as_str()))
+    };
+    v.done = v.status.is_terminal();
+}
+
+/// For each field with a property of its own decide which of the two counts: the exact field
+/// stays in `extra`, or the property stays in `foreign`.
+fn settle_standards(v: &mut VTodo, with_standard: &BTreeSet<String>) {
+    for standard in &STANDARDS {
+        let Some(exact) = v.extra.get(standard.field) else {
+            continue;
+        };
+        let written = with_standard.contains(standard.field);
+        let property = standard.find(&v.foreign);
+        match property {
+            // The program kept our field and took the property out: it removed the value.
+            None if written => {
+                v.extra.insert(standard.field.to_owned(), Value::Null);
+            }
+            None => {}
+            Some((i, _)) if standard.same(exact, &v.foreign[i]) => {
+                v.foreign.remove(i);
+            }
+            // A value of another form than ours is no answer to the property: keep both.
+            Some(_) if standard.write(exact).is_none() && !written && !is_text(exact) => {}
+            Some(_) => {
+                v.extra.remove(standard.field);
+            }
+        }
+    }
+}
+
+fn is_text(value: &Value) -> bool {
+    matches!(value, Value::Str(_))
 }
 
 fn base_value(base: &DocView, field: &str) -> Option<Value> {
@@ -336,7 +500,6 @@ fn import_edits(v: &VTodo, base: &DocView) -> Vec<Edit> {
     };
     set(TITLE, Value::Str(v.title.clone()));
     set(DUE, due_value(v.due.as_ref()));
-    set(DONE, Value::Bool(v.done));
     if let Some(l) = v.list_id {
         set(LIST_ID, Value::Str(l.to_string()));
     }
@@ -364,7 +527,21 @@ fn import_edits(v: &VTodo, base: &DocView) -> Vec<Edit> {
     if foreign != read_ical_extra(base, shown).join("\n") {
         edits.push(Edit::set(ICAL_EXTRA, Value::Str(foreign)));
     }
+    status_edits(v, base, &mut edits);
+    for standard in &STANDARDS {
+        // The property counts now, so our field must not stand in front of it.
+        let stored = base.value(standard.field);
+        if !v.extra.contains_key(standard.field)
+            && stored.is_some_and(|value| value != Value::Null)
+            && standard.find(&v.foreign).is_some()
+        {
+            edits.push(Edit::set(standard.field, Value::Null));
+        }
+    }
     for (field, value) in &v.extra {
+        if *value == Value::Null && base.value(field).is_none() && EXACT.contains(&field.as_str()) {
+            continue;
+        }
         if base.is_text(field) {
             if let Value::Str(s) = value
                 && base.text(field).as_deref() != Some(s.as_str())
@@ -381,6 +558,28 @@ fn import_edits(v: &VTodo, base: &DocView) -> Vec<Edit> {
     edits
 }
 
+/// Bring `done` and `status` to what the VTODO says, if that differs from the base.
+fn status_edits(v: &VTodo, base: &DocView, edits: &mut Vec<Edit>) {
+    let before = stored_status(base);
+    let same = if v.status_is_rough {
+        ical_status(&before) == ical_status(&v.status)
+    } else {
+        before == v.status
+    };
+    if same {
+        return;
+    }
+    edits.push(Edit::set(DONE, Value::Bool(v.done)));
+    // A task nobody gave a status is only ticked off, as before.
+    if base.value(STATUS).is_some() || !matches!(v.status, Status::Open | Status::Done) {
+        edits.push(Edit::set(STATUS, Value::Str(v.status.as_str().to_owned())));
+    }
+    let left_over = base.value(COMPLETED_AT).is_some_and(|t| t != Value::Null);
+    if v.status != Status::Done && left_over && !v.extra.contains_key(COMPLETED_AT) {
+        edits.push(Edit::set(COMPLETED_AT, Value::Null));
+    }
+}
+
 /// Bring a VTODO into the documents. An existing task gets only the fields that differ from
 /// the state named by `X-HIVE-HEADS` (or, without it, from the current state); a new one is
 /// created in its `X-HIVE-SPACE`, else in `space_if_new`. `None` when nothing changed.
@@ -388,6 +587,9 @@ fn import_edits(v: &VTodo, base: &DocView) -> Vec<Edit> {
 /// The origin is removed only by the line `X-HIVE-FIELD-ORIGIN;X-HIVE-NULL=TRUE:`. A text
 /// without that property leaves it alone, also when the `URL` is gone: other programs and
 /// older exports leave out what they do not know. [`to_vtodo`] does not write that line.
+///
+/// Like a sync, an import is not checked against the rules of the task's type: what it breaks
+/// [`problems`](crate::problems) shows.
 ///
 /// # Errors
 /// [`TaskError::Invalid`] for a new task without `X-HIVE-LIST-ID`, [`TaskError::ReadOnly`],
@@ -441,6 +643,10 @@ pub fn apply_vtodo<S: DocStore + OutboxStore, L: Seal>(
     ];
     if !vtodo.foreign.is_empty() {
         edits.push(Edit::set(ICAL_EXTRA, Value::Str(vtodo.foreign.join("\n"))));
+    }
+    if vtodo.status.as_str() != Status::of(vtodo.done, None).as_str() {
+        let status = Value::Str(vtodo.status.as_str().to_owned());
+        edits.push(Edit::set(STATUS, status));
     }
     for (field, value) in &vtodo.extra {
         edits.push(Edit::set(field.clone(), value.clone()));

@@ -6,8 +6,8 @@
 use hive_sync::doc::{Actor, Edit, MemoryStore, Replica, Value};
 use hive_sync::envelope::{DocumentId, NoSeal, Space};
 use hive_tasks::{
-    MessageId, NewTask, Origin, OriginError, Task, TaskPatch, apply_vtodo, create_task, from_vtodo,
-    load_task, to_vtodo, update_task,
+    MailFingerprint, MessageId, NewTask, Origin, OriginError, Task, TaskPatch, Types, apply_vtodo,
+    create_task, from_vtodo, load_task, to_vtodo, update_task,
 };
 use jiff::Timestamp;
 
@@ -43,8 +43,9 @@ fn with_task(actor: u8, origin: Option<Origin>) -> Device {
         notes: "Soon.".into(),
         due: None,
         origin,
+        ..NewTask::new(id(0), Space::Local, id(0), "", "")
     };
-    create_task(&mut d, &task, at(1)).unwrap();
+    create_task(&mut d, &task, &Types::standard(), at(1)).unwrap();
     d
 }
 
@@ -61,7 +62,9 @@ fn set(d: &mut Device, origin: Option<Origin>) -> bool {
         origin: Some(origin),
         ..TaskPatch::default()
     };
-    update_task(d, id(2), &patch, at(5)).unwrap().is_some()
+    update_task(d, id(2), &patch, &Types::standard(), at(5))
+        .unwrap()
+        .is_some()
 }
 
 fn import(d: &mut Device, text: &str) -> bool {
@@ -83,7 +86,7 @@ fn the_origin_is_set_changed_and_removed() {
         title: Some("Later".into()),
         ..TaskPatch::default()
     };
-    update_task(&mut d, id(2), &title, at(6)).unwrap();
+    update_task(&mut d, id(2), &title, &Types::standard(), at(6)).unwrap();
     assert_eq!(task(&d).origin, Some(mail("other@example.org")));
     assert!(set(&mut d, None));
     assert_eq!((task(&d).origin, task(&d).extra.len()), (None, 0));
@@ -332,4 +335,38 @@ fn a_document_v0_7_0_changed_still_has_its_origin() {
     );
     assert_eq!(t.origin, Some(mail("one/2@example.org")));
     assert_eq!((t.read_only(), t.extra.len()), (false, 0));
+}
+
+#[test]
+fn a_mail_without_a_message_id_has_a_fingerprint() {
+    let hex = "0123456789abcdef".repeat(4);
+    let print = Origin::MailFingerprint(MailFingerprint::new(&hex).unwrap());
+    assert_eq!(print.uri(), format!("mail-sha256:{hex}"));
+    let mut d = with_task(1, Some(print.clone()));
+    assert_eq!(task(&d).origin, Some(print.clone()));
+    let text = to_vtodo(&task(&d));
+    assert!(!text.contains("\r\nURL:"), "no other program can follow it");
+    assert!(!import(&mut d, &text));
+    let mut other = device(2);
+    import(&mut other, &text);
+    assert_eq!(task(&other).origin, Some(print));
+    let bad = [
+        String::new(),
+        hex[1..].to_owned(),
+        hex.to_uppercase(),
+        format!("{hex}0"),
+    ];
+    for bad in bad {
+        assert!(MailFingerprint::new(&bad).is_err());
+        assert!(Origin::from_uri(&format!("mail-sha256:{bad}")).is_err());
+    }
+}
+
+#[test]
+fn a_mail_nobody_can_find_again_is_still_a_mail() {
+    let d = with_task(1, Some(Origin::MailUnlinked));
+    assert_eq!(stored(&d), Some(Value::Str("mail-unlinked:unknown".into())));
+    assert_eq!(task(&d).origin, Some(Origin::MailUnlinked));
+    let other = Origin::from_uri("mail-unlinked:other").unwrap();
+    assert!(matches!(other, Origin::Other(_)), "a form of a newer app");
 }
