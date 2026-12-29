@@ -444,7 +444,7 @@ fn read_type(view: &DocView) -> Result<TypeDoc, TaskError> {
     let key = text(KEY)
         .and_then(|k| Key::new(&k).ok())
         .ok_or_else(wrong)?;
-    let mut def = TypeDef::new(key, text(NAME).unwrap_or_default());
+    let mut def = TypeDef::new(key, "");
     let mut extra = BTreeMap::new();
     for field in view.fields() {
         let value = view.text(&field).map_or_else(
@@ -470,7 +470,8 @@ fn read_part(def: &mut TypeDef, field: &str, value: &Value) -> Option<()> {
     let key = |k: &str| Key::new(k).ok();
     let path: Vec<&str> = field.split('/').collect();
     match *path.as_slice() {
-        [hive_sync::doc::KIND_FIELD | hive_sync::doc::SCHEMA_FIELD | UPDATED_AT | KEY | NAME] => {}
+        [hive_sync::doc::KIND_FIELD | hive_sync::doc::SCHEMA_FIELD | UPDATED_AT | KEY] => {}
+        [NAME] => def.name = text()?,
         [DELETED_AT] => def.removed = true,
         ["core", core] => {
             let core = CoreField::ALL.into_iter().find(|c| c.as_str() == core)?;
@@ -736,11 +737,15 @@ fn check_field_def(
         _ if known.is_some() => {}
         _ => return Err(TypeError::NoKind(key.clone())),
     }
-    if known.is_some_and(|k| *k != FieldKind::Choice) && !field.options.is_empty() {
-        return Err(TypeError::NoChoice(key.clone()));
-    }
+    let no_choice = known.is_some_and(|k| *k != FieldKind::Choice);
     for (option, entry) in &field.options {
         let before = before.and_then(|b| b.options.get(option));
+        if before == Some(entry) {
+            continue;
+        }
+        if no_choice {
+            return Err(TypeError::NoChoice(key.clone()));
+        }
         check_name(option, &entry.name, before.map(|b| &b.name))?;
     }
     Ok(())

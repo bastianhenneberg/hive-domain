@@ -610,6 +610,46 @@ fn what_this_version_cannot_read_stays_when_the_type_is_saved() {
 }
 
 #[test]
+fn a_name_this_version_cannot_read_stays_until_there_is_another() {
+    let mut d = device(1);
+    save(&mut d, &bill(), 1);
+    from_a_newer_app(&mut d, &[("name", Value::Int(5))], 2);
+    let of_type = type_id(&KEY, &key("x_bill"));
+    let read = load_type(&d, of_type).unwrap();
+    assert_eq!(read.extra.get("name"), Some(&Value::Int(5)));
+    let mut def = read.def.counting(key("next"));
+    assert!(save(&mut d, &def, 3));
+    let name = |d: &Device| d.view(of_type).unwrap().value("name");
+    assert_eq!(name(&d), Some(Value::Int(5)));
+    def.name = "Invoice".into();
+    assert!(save(&mut d, &def, 4));
+    assert_eq!(name(&d), Some(text("Invoice")));
+}
+
+#[test]
+fn a_text_field_a_newer_app_gave_entries_can_be_renamed() {
+    let mut d = device(1);
+    save(&mut d, &bill(), 1);
+    let entry = ("field/amount/option/red/name", text("Red"));
+    from_a_newer_app(&mut d, std::slice::from_ref(&entry), 2);
+    let mut def = loaded(&d);
+    let amount = def.fields.get_mut(&key("amount")).unwrap();
+    assert_ne!(amount.kind, Some(FieldKind::Choice));
+    amount.name = "Sum".into();
+    assert!(save(&mut d, &def, 3));
+    assert_eq!(loaded(&d), def);
+    let view = d.view(type_id(&KEY, &key("x_bill"))).unwrap();
+    assert_eq!(view.value(entry.0), Some(entry.1));
+    // Neither another entry nor another name for this one.
+    for option in ["red", "blue"] {
+        let mut more = def.clone();
+        let amount = more.fields.get_mut(&key("amount")).unwrap();
+        amount.options.insert(key(option), ChoiceOption::new("New"));
+        assert_eq!(not_saved(&mut d, &more), TypeError::NoChoice(key("amount")));
+    }
+}
+
+#[test]
 fn a_type_with_a_field_of_a_newer_kind_can_be_changed() {
     let mut d = device(1);
     save(&mut d, &bill(), 1);
