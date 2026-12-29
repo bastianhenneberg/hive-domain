@@ -12,6 +12,7 @@ mod status;
 mod tree;
 mod types;
 mod urgency;
+mod versions;
 
 use hive_sync::doc::{Actor, Edit, MemoryStore, Replica, Value};
 use hive_sync::envelope::{DocumentId, NoSeal, Space};
