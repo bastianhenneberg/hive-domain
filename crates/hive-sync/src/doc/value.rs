@@ -85,7 +85,8 @@ pub enum Edit {
     /// Set a short field.
     Set(String, Value),
     /// Make a long text field equal to this text. Stored as the difference to the current
-    /// text, so concurrent edits on two devices are merged.
+    /// text, so concurrent edits on two devices are merged. A part with too little in common
+    /// (over 1,000 changed words) is replaced as a whole, which keeps long texts fast.
     Text(String, String),
 }
 

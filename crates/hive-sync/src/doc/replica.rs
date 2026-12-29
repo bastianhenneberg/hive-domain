@@ -8,6 +8,7 @@ use jiff::Timestamp;
 
 use super::format::{Origin, origin};
 use super::store::{DocStore, StoredDoc};
+use super::text::pieces;
 use super::value::{Actor, DocView, Edit, Value};
 use super::{FORMAT, KIND_FIELD, SCHEMA_FIELD};
 use crate::envelope::{
@@ -220,8 +221,12 @@ pub(super) fn apply_edits(doc: &mut AutoCommit, edits: &[Edit]) -> Result<bool, 
                     doc.put_object(ROOT, field.as_str(), ObjType::Text)
                         .map_err(format_err)?
                 };
-                if doc.text(&obj).map_err(format_err)? != *text {
-                    doc.update_text(&obj, text).map_err(format_err)?;
+                let current = doc.text(&obj).map_err(format_err)?;
+                // From the last to the first: the positions are those of the current text.
+                for piece in pieces(&current, text).into_iter().rev() {
+                    let delete = isize::try_from(piece.delete).map_err(format_err)?;
+                    doc.splice_text(&obj, piece.at, delete, piece.insert)
+                        .map_err(format_err)?;
                     wrote = true;
                 }
             }

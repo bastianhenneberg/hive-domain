@@ -10,7 +10,7 @@ publish.workspace = true
 [features]
 default = ["doc"]
 # Automerge documents. Without it, only the envelope (usable by the Wabe).
-doc = ["dep:automerge"]
+doc = ["dep:automerge", "dep:unicode-segmentation"]
 
 [dependencies]
 base64.workspace = true
@@ -18,6 +18,7 @@ automerge = { workspace = true, optional = true }
 jiff.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+unicode-segmentation = { workspace = true, optional = true }
 uuid.workspace = true
 
 [dev-dependencies]

@@ -4,6 +4,7 @@ mod adopt;
 mod format;
 mod replica;
 mod store;
+mod text;
 mod value;
 
 pub use adopt::{AdoptError, Adopted, KeepIds, Rekey, RekeyError};

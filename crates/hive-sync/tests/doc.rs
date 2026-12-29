@@ -529,6 +529,74 @@ fn edit_without_change_is_none() {
     assert_eq!(desk.store().pending(&space(), 10).unwrap().len(), 1);
 }
 
+// ---- long texts --------------------------------------------------------------------------
+
+/// Desk and phone share `old` as notes, then set them to `desk` and `phone` at the same time.
+/// Returns the notes both have afterwards.
+fn merged(old: &str, desk_text: &str, phone_text: &str) -> String {
+    let (mut desk, mut phone, mut relay) = shared(NoSeal, NoSeal);
+    desk.edit(id(1), &[Edit::text("notes", old)], at(2))
+        .unwrap();
+    push(&mut desk, &mut relay, "desk", &space());
+    pull(&mut phone, &relay, &space());
+    desk.edit(id(1), &[Edit::text("notes", desk_text)], at(3))
+        .unwrap();
+    phone
+        .edit(id(1), &[Edit::text("notes", phone_text)], at(4))
+        .unwrap();
+    push(&mut desk, &mut relay, "desk", &space());
+    push(&mut phone, &mut relay, "phone", &space());
+    pull(&mut desk, &relay, &space());
+    pull(&mut phone, &relay, &space());
+    let (a, b) = (desk.view(id(1)).unwrap(), phone.view(id(1)).unwrap());
+    assert_eq!(a.heads(), b.heads());
+    assert_eq!(a.text("notes"), b.text("notes"));
+    a.text("notes").unwrap()
+}
+
+fn long_notes() -> String {
+    (0..300)
+        .map(|i| format!("Line {i} of the notes, with some words.\n"))
+        .collect::<Vec<_>>()
+        .concat()
+}
+
+#[test]
+fn edits_at_different_places_of_a_long_text_both_stay() {
+    let old = long_notes();
+    let desk = old
+        .replace("Line 10 of", "Line ten of")
+        .replace("Line 270 of the notes", "Line 270 of my notes");
+    let phone = format!("Start\n{old}End\n").replace("Line 150 of the notes, with", "Without");
+    let expected = desk.replace("Line 150 of the notes, with", "Without");
+    assert_eq!(
+        merged(&old, &desk, &phone),
+        format!("Start\n{expected}End\n")
+    );
+}
+
+#[test]
+fn a_replaced_text_and_a_changed_word_converge() {
+    let old = long_notes();
+    let new = "Etwas ganz anderes 🐝 ".repeat(500);
+    let phone = old.replace("Line 150 of", "Line fivehundred of");
+    // The whole new text is there; of the old one only what the phone wrote.
+    let both = merged(&old, &new, &phone);
+    assert_eq!(both.replacen("fivehundred", "", 1), new);
+}
+
+#[test]
+fn an_emoji_is_never_torn_apart() {
+    // Woman, woman, girl -> woman, woman, boy; both devices change the same one.
+    let family = |child: &str| format!("Wir: 👩\u{200d}👩\u{200d}{child}!");
+    let both = merged(&family("👧"), &family("👦"), &family("👶"));
+    let (a, b) = ("👩\u{200d}👩\u{200d}👦", "👩\u{200d}👩\u{200d}👶");
+    assert!(
+        [format!("Wir: {a}{b}!"), format!("Wir: {b}{a}!")].contains(&both),
+        "{both}"
+    );
+}
+
 // ---- format guard ------------------------------------------------------------------------
 
 fn fixture_dir() -> PathBuf {
