@@ -268,6 +268,32 @@ fn what_a_task_refers_to_is_followed_when_it_moves() {
     }
 }
 
+/// Even if what follows the scheme is the id of a document that moves.
+#[test]
+fn a_mail_a_task_came_from_is_never_rewritten() {
+    let moved = id(MOVED);
+    for mail in [
+        format!("mid:{moved}"),
+        format!("MID:{moved}"),
+        format!("mid:{moved}/part"),
+        format!("mail-sha256:{moved}"),
+        "mail-unlinked:unknown".to_owned(),
+        format!("mail-unlinked:{moved}"),
+        format!("Mail-Unlinked:{moved}"),
+    ] {
+        let mut d = with_contacts();
+        for field in ["origin", "data/x_bill/mail"] {
+            raw(&mut d, field, text(&mail), 3);
+        }
+        adopt(&mut d).unwrap();
+        let view = d.view(id(TASK)).unwrap();
+        for field in ["origin", "data/x_bill/mail"] {
+            assert_eq!(view.value(field), Some(text(&mail)), "{field}");
+        }
+        assert_eq!(view.value("data/x_bill/who"), Some(text(&contact(NEW))));
+    }
+}
+
 /// Rather than leave a reference to nothing behind or write what this version must not.
 #[test]
 fn a_task_of_a_newer_schema_that_would_have_to_follow_stops_the_adoption() {

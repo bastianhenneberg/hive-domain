@@ -11,6 +11,8 @@ const URI_MAX: usize = 4 + 3 * MESSAGE_ID_MAX;
 
 const FINGERPRINT_SCHEME: &str = "mail-sha256";
 const UNLINKED: &str = "mail-unlinked:unknown";
+/// Stands for a mail whatever comes after it, also what this version does not write.
+pub(crate) const UNLINKED_SCHEME: &str = "mail-unlinked";
 
 /// Why a text is no origin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

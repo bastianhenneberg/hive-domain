@@ -7,6 +7,7 @@ use hive_sync::doc::{DocView, Edit, KIND_FIELD, Rekey, RekeyError, Value};
 use hive_sync::envelope::{DocumentId, Space};
 
 use crate::fields::{DATA_PREFIX, KIND_LIST, KIND_SETTINGS, KIND_TASK, KIND_TYPE, ORIGIN};
+use crate::origin::UNLINKED_SCHEME;
 use crate::{Key, Origin, SCHEMA_MAJOR, TaskError};
 
 const TYPE_CONTEXT: &[u8] = b"hive-tasks/type/v1";
@@ -106,12 +107,15 @@ impl Rekey for TaskRekey<'_> {
 }
 
 /// The reference with the new id of the document it names; `None` when that did not move. A mail
-/// is no document, whatever its Message-ID looks like.
+/// is no document, in none of its forms and whatever its Message-ID looks like.
 fn followed(uri: &str, moved: &BTreeMap<DocumentId, DocumentId>) -> Option<String> {
     let Ok(Origin::Other(_)) = Origin::from_uri(uri) else {
         return None;
     };
     let (scheme, id) = uri.split_once(':')?;
+    if scheme.eq_ignore_ascii_case(UNLINKED_SCHEME) {
+        return None;
+    }
     let new = moved.get(&id.parse().ok()?)?;
     Some(format!("{scheme}:{new}"))
 }
