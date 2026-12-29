@@ -6,8 +6,11 @@ use hive_record::id::{IdKey, derived_id, keyed_digest};
 use hive_sync::doc::{DocView, Edit, KIND_FIELD, Rekey, RekeyError, Value};
 use hive_sync::envelope::{DocumentId, Space};
 
-use crate::fields::{DATA_PREFIX, KIND_LIST, KIND_SETTINGS, KIND_TASK, KIND_TYPE, ORIGIN};
+use crate::fields::{
+    DATA_PREFIX, KIND_LIST, KIND_SETTINGS, KIND_TASK, KIND_TYPE, LIST_ID, ORIGIN, PARENT_ID,
+};
 use crate::origin::UNLINKED_SCHEME;
+use crate::task::{depends_field, depends_id};
 use crate::{Key, Origin, SCHEMA_MAJOR, TaskError};
 
 const TYPE_CONTEXT: &[u8] = b"hive-tasks/type/v1";
@@ -41,7 +44,8 @@ pub(crate) fn check_space(view: &DocView, space: &Space) -> Result<(), TaskError
 /// lists have random ids and keep them. Types and settings get the id they have under the key of
 /// the space, so they meet those of its other devices. What a task refers to as
 /// `<scheme>:<document id>`, in a field of its type or as its origin, is followed when that
-/// document gets another id, also one of another module (`contact:…`).
+/// document gets another id, also one of another module (`contact:…`). So are its list, its
+/// parent and the tasks it waits for.
 ///
 /// The first device brings its own key into the space: then all ids stay. That key is the space's
 /// from then on. Whoever goes on using `local` needs a new one there, see [`IdKey`].
@@ -86,18 +90,33 @@ impl Rekey for TaskRekey<'_> {
         moved: &BTreeMap<DocumentId, DocumentId>,
     ) -> Result<Vec<Edit>, RekeyError> {
         // Types, lists and settings refer to no document, and a task names its type by key.
+        // Whatever field of a task holds the id of a document belongs here.
         if view.value(KIND_FIELD).as_ref().and_then(Value::as_str) != Some(KIND_TASK) {
             return Ok(Vec::new());
         }
-        let edits: Vec<Edit> = view
-            .fields()
-            .into_iter()
-            .filter(|field| field == ORIGIN || field.starts_with(DATA_PREFIX))
-            .filter_map(|field| {
-                let to = followed(view.value(&field)?.as_str()?, moved)?;
-                Some(Edit::set(field, Value::Str(to)))
-            })
-            .collect();
+        let mut edits = Vec::new();
+        let mut arrivals = Vec::new();
+        for field in view.fields() {
+            let Some(value) = view.value(&field).filter(|v| *v != Value::Null) else {
+                continue;
+            };
+            if let Some(new) = depends_id(&field).and_then(|id| moved.get(&id)) {
+                arrivals.push(Edit::set(depends_field(*new), value));
+                edits.push(Edit::set(field, Value::Null));
+                continue;
+            }
+            let to = if field == ORIGIN || field.starts_with(DATA_PREFIX) {
+                value.as_str().and_then(|uri| followed(uri, moved))
+            } else if field == LIST_ID || field == PARENT_ID {
+                let id = value.as_str().and_then(|s| s.parse().ok());
+                id.and_then(|id| moved.get(&id)).map(ToString::to_string)
+            } else {
+                None
+            };
+            edits.extend(to.map(|to| Edit::set(field, Value::Str(to))));
+        }
+        // After every field that empties: a new id can be the old one of another task.
+        edits.extend(arrivals);
         let schema = hive_record::schema_of(view);
         if !edits.is_empty() && schema > SCHEMA_MAJOR {
             return Err(RekeyError::new(TaskError::ReadOnly(view.id(), schema)));

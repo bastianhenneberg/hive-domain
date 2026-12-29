@@ -6,13 +6,14 @@ use std::collections::BTreeMap;
 use hive_sync::doc::{Actor, AdoptError, Adopted, DocView, Edit, Rekey, RekeyError, Value};
 use hive_sync::envelope::{DocumentId, Space};
 use hive_tasks::{
-    IdKey, SettingsPatch, TaskError, TaskRekey, TypeDef, load_settings, load_types, save_type,
-    settings_id, type_id, update_settings,
+    IdKey, SettingsPatch, TaskError, TaskPatch, TaskRekey, TypeDef, Types, create_task,
+    load_settings, load_types, save_type, settings_id, type_id, update_settings,
 };
 
+use crate::depends::{held, waits_for};
 use crate::settings::weight;
 use crate::types::bill;
-use crate::{Device, KEY, TASK, at, device, id, key, raw, text, with_task};
+use crate::{Device, KEY, TASK, at, change, device, id, key, new_task, raw, task, text, with_task};
 
 const OTHER: IdKey = IdKey([9; 32]);
 
@@ -306,4 +307,65 @@ fn a_task_of_a_newer_schema_that_would_have_to_follow_stops_the_adoption() {
     assert!(d.exists(id(MOVED)).unwrap());
     raw(&mut d, "data/x_bill/who", text(&contact(STAYS)), 4);
     adopt(&mut d).unwrap();
+}
+
+#[test]
+fn who_waits_for_whom_is_the_same_in_the_new_space() {
+    let types = Types::standard();
+    let mut d = with_contacts();
+    for n in [3, 4] {
+        create_task(&mut d, &new_task(n), &types, at(3)).unwrap();
+    }
+    let patch = waits_for(3).depends_on(id(4), true).next(true);
+    change(&mut d, &patch, &types, 4);
+    let before = (task(&d).depends_on, held(&d, [TASK, 3, 4]));
+    assert_eq!(before.1, [(true, false), (false, true), (false, true)]);
+    adopt(&mut d).unwrap();
+    assert_eq!((task(&d).depends_on, held(&d, [TASK, 3, 4])), before);
+    assert!(task(&d).next);
+}
+
+/// Tasks keep their ids today. Should one ever get another, nothing may point to where it was.
+#[test]
+fn a_list_a_parent_and_tasks_to_wait_for_are_followed() {
+    let mut d = with_task(1);
+    let patch = TaskPatch::default()
+        .parent_id(Some(id(20)))
+        .depends_on(id(20), true)
+        .depends_on(id(21), true)
+        .depends_on(id(22), true);
+    change(&mut d, &patch, &Types::standard(), 2);
+    let rekey = TaskRekey::new(&KEY);
+    // 21 takes the id 20 had. The list has id 1.
+    let moved = [(20, 30), (21, 20), (1, 31), (TASK, 32)].map(|(old, new)| (id(old), id(new)));
+    let edits = rekey
+        .rewrite(&d.view(id(TASK)).unwrap(), &moved.into())
+        .unwrap();
+    d.edit(id(TASK), &edits, at(3)).unwrap();
+    let t = task(&d);
+    assert_eq!((t.list_id, t.parent_id), (Some(id(31)), Some(id(30))));
+    assert_eq!(t.depends_on, [id(30), id(20), id(22)].into());
+    // What it no longer waits for does not come back.
+    change(
+        &mut d,
+        &TaskPatch::default().depends_on(id(22), false),
+        &Types::standard(),
+        4,
+    );
+    let moved = [(id(22), id(40))].into();
+    let edits = rekey.rewrite(&d.view(id(TASK)).unwrap(), &moved).unwrap();
+    assert_eq!(edits, []);
+}
+
+#[test]
+fn a_task_of_a_newer_schema_waits_for_what_stays_or_stops_the_adoption() {
+    let mut d = with_task(1);
+    change(&mut d, &waits_for(3), &Types::standard(), 2);
+    raw(&mut d, "schema", Value::Int(2), 3);
+    let view = d.view(id(TASK)).unwrap();
+    let rekey = TaskRekey::new(&KEY);
+    let stays = [(id(4), id(5))].into();
+    assert_eq!(rekey.rewrite(&view, &stays).unwrap(), []);
+    let moves = [(id(3), id(5))].into();
+    assert!(rekey.rewrite(&view, &moves).is_err());
 }
