@@ -134,7 +134,8 @@ impl<S: DocStore + OutboxStore, L: Seal> Replica<S, L> {
     /// Move every document of the space `local` into the Personal space `to`, once, before the
     /// first sync with it: ids that hang on the id key are derived again, references follow, and
     /// the whole history of each document waits in the outbox of `to`; what waited in `local` is
-    /// discarded. From then on this device writes there with `actor`.
+    /// discarded. From then on this device writes there with `actor`. If `local` is used again, it
+    /// needs a new id key: the old one is now the key of `to`.
     ///
     /// Everything happens inside one [`DocStore::atomically`]: on an error nothing changed. After
     /// it, two devices that met the same address offline are in the ordinary case of one

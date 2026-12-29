@@ -10,6 +10,9 @@ use sha2::{Digest, Sha256};
 /// Key of a space for deriving ids: the same on every device of the space, random per
 /// installation in the space `local`. The first device that connects a server space brings its
 /// `local` key along; later devices take it over.
+///
+/// Afterwards the key belongs to that space alone. Whoever goes on writing to `local` makes a new
+/// random key for it first: with the old one, the ids are those of the documents that moved.
 #[derive(Clone, PartialEq, Eq)]
 pub struct IdKey(pub [u8; 32]);
 

@@ -1,8 +1,10 @@
 //! A store finds documents by id alone and may hold several spaces. Types and settings have the
 //! same key in each, so their ids hang on the id key of the space.
 
-use hive_sync::doc::Actor;
-use hive_sync::envelope::Space;
+use std::collections::BTreeMap;
+
+use hive_sync::doc::{Actor, AdoptError, Adopted, DocView, Edit, Rekey, RekeyError, Value};
+use hive_sync::envelope::{DocumentId, Space};
 use hive_tasks::{
     IdKey, SettingsPatch, TaskError, TaskRekey, TypeDef, load_settings, load_types, save_type,
     settings_id, type_id, update_settings,
@@ -10,7 +12,7 @@ use hive_tasks::{
 
 use crate::settings::weight;
 use crate::types::bill;
-use crate::{Device, KEY, at, device, key, with_task};
+use crate::{Device, KEY, TASK, at, device, id, key, raw, text, with_task};
 
 const OTHER: IdKey = IdKey([9; 32]);
 
@@ -175,4 +177,107 @@ fn devices_that_name_the_space_differently_share_types_and_settings() {
             assert_eq!(names(d, space), ["Bill"]);
         }
     }
+}
+
+/// Once the first device has brought its key into the space, `local` needs one of its own.
+#[test]
+fn local_needs_a_new_key_after_its_own_went_into_a_space() {
+    let space = personal();
+    let mut d = device(1);
+    update_settings(&mut d, &Space::Local, &KEY, &due(9000), at(1)).unwrap();
+    d.adopt_local(&space, Actor([5; 16]), &[&TaskRekey::new(&KEY)], at(2))
+        .unwrap();
+    let refused = load_settings(&d, &Space::Local, &KEY).unwrap_err();
+    assert!(matches!(&refused, TaskError::WrongSpace(_, s) if *s == space));
+    let fresh = load_settings(&d, &Space::Local, &OTHER).unwrap();
+    assert_eq!(fresh.weights.get("due/max"), None);
+    update_settings(&mut d, &Space::Local, &OTHER, &due(1000), at(3)).unwrap();
+    let joined = load_settings(&d, &space, &KEY).unwrap();
+    assert_eq!(joined.weights.get("due/max"), Some(weight(9000)));
+}
+
+/// Another module whose documents get other ids, as contacts do.
+struct Moves(DocumentId, DocumentId);
+
+impl Rekey for Moves {
+    fn kinds(&self) -> &[&str] {
+        &["contact"]
+    }
+
+    fn new_id(&self, view: &DocView) -> Result<Option<DocumentId>, RekeyError> {
+        Ok((view.id() == self.0).then_some(self.1))
+    }
+
+    fn rewrite(
+        &self,
+        _view: &DocView,
+        _moved: &BTreeMap<DocumentId, DocumentId>,
+    ) -> Result<Vec<Edit>, RekeyError> {
+        Ok(Vec::new())
+    }
+}
+
+const MOVED: u8 = 50;
+const STAYS: u8 = 51;
+const NEW: u8 = 52;
+
+/// A task that refers to a contact in `data/x_bill/who`, in a space with two contacts.
+fn with_contacts() -> Device {
+    let mut d = with_task(1);
+    for n in [MOVED, STAYS] {
+        let name = [Edit::set("name", text("Anna"))];
+        d.create(&Space::Local, "contact", 1, id(n), &name, at(1))
+            .unwrap();
+    }
+    raw(&mut d, "data/x_bill/who", text(&contact(MOVED)), 2);
+    d
+}
+
+fn contact(n: u8) -> String {
+    format!("contact:{}", id(n))
+}
+
+fn adopt(d: &mut Device) -> Result<Adopted, AdoptError> {
+    let contacts = Moves(id(MOVED), id(NEW));
+    let modules: [&dyn Rekey; 2] = [&TaskRekey::new(&KEY), &contacts];
+    d.adopt_local(&personal(), Actor([5; 16]), &modules, at(9))
+}
+
+#[test]
+fn what_a_task_refers_to_is_followed_when_it_moves() {
+    let mut d = with_contacts();
+    raw(&mut d, "origin", text(&contact(MOVED)), 3);
+    let as_it_was = [
+        ("data/x_bill/other", contact(STAYS)),
+        ("data/x_bill/mail", format!("mid:{}", id(MOVED))),
+        ("data/x_bill/bare", id(MOVED).to_string()),
+        ("data/x_bill/note", format!("see {}", contact(MOVED))),
+        ("title", contact(MOVED)),
+    ];
+    for (field, value) in &as_it_was {
+        raw(&mut d, field, text(value), 4);
+    }
+    let adopted = adopt(&mut d).unwrap();
+    assert_eq!(adopted.moved, [(id(MOVED), id(NEW))].into());
+    let view = d.view(id(TASK)).unwrap();
+    for field in ["origin", "data/x_bill/who"] {
+        assert_eq!(view.value(field), Some(text(&contact(NEW))), "{field}");
+    }
+    for (field, value) in &as_it_was {
+        assert_eq!(view.value(field), Some(text(value)), "{field}");
+    }
+}
+
+/// Rather than leave a reference to nothing behind or write what this version must not.
+#[test]
+fn a_task_of_a_newer_schema_that_would_have_to_follow_stops_the_adoption() {
+    let mut d = with_contacts();
+    raw(&mut d, "schema", Value::Int(2), 3);
+    assert!(matches!(
+        adopt(&mut d).unwrap_err(),
+        AdoptError::Rekey { document, .. } if document == id(TASK)
+    ));
+    assert!(d.exists(id(MOVED)).unwrap());
+    raw(&mut d, "data/x_bill/who", text(&contact(STAYS)), 4);
+    adopt(&mut d).unwrap();
 }

@@ -6,8 +6,8 @@ use hive_record::id::{IdKey, derived_id, keyed_digest};
 use hive_sync::doc::{DocView, Edit, KIND_FIELD, Rekey, RekeyError, Value};
 use hive_sync::envelope::{DocumentId, Space};
 
-use crate::fields::{KIND_LIST, KIND_SETTINGS, KIND_TASK, KIND_TYPE};
-use crate::{Key, TaskError};
+use crate::fields::{DATA_PREFIX, KIND_LIST, KIND_SETTINGS, KIND_TASK, KIND_TYPE, ORIGIN};
+use crate::{Key, Origin, SCHEMA_MAJOR, TaskError};
 
 const TYPE_CONTEXT: &[u8] = b"hive-tasks/type/v1";
 const SETTINGS_CONTEXT: &[u8] = b"hive-tasks/settings/v1";
@@ -38,9 +38,12 @@ pub(crate) fn check_space(view: &DocView, space: &Space) -> Result<(), TaskError
 
 /// This crate's part in [`Replica::adopt_local`](hive_sync::doc::Replica::adopt_local). Tasks and
 /// lists have random ids and keep them. Types and settings get the id they have under the key of
-/// the space, so they meet those of its other devices.
+/// the space, so they meet those of its other devices. What a task refers to as
+/// `<scheme>:<document id>`, in a field of its type or as its origin, is followed when that
+/// document gets another id, also one of another module (`contact:…`).
 ///
-/// The first device brings its own key into the space: then all ids stay.
+/// The first device brings its own key into the space: then all ids stay. That key is the space's
+/// from then on. Whoever goes on using `local` needs a new one there, see [`IdKey`].
 #[derive(Clone, Copy, Debug)]
 pub struct TaskRekey<'a> {
     space: &'a IdKey,
@@ -78,10 +81,37 @@ impl Rekey for TaskRekey<'_> {
 
     fn rewrite(
         &self,
-        _view: &DocView,
-        _moved: &BTreeMap<DocumentId, DocumentId>,
+        view: &DocView,
+        moved: &BTreeMap<DocumentId, DocumentId>,
     ) -> Result<Vec<Edit>, RekeyError> {
-        // Tasks name their type by key, not by document.
-        Ok(Vec::new())
+        // Types, lists and settings refer to no document, and a task names its type by key.
+        if view.value(KIND_FIELD).as_ref().and_then(Value::as_str) != Some(KIND_TASK) {
+            return Ok(Vec::new());
+        }
+        let edits: Vec<Edit> = view
+            .fields()
+            .into_iter()
+            .filter(|field| field == ORIGIN || field.starts_with(DATA_PREFIX))
+            .filter_map(|field| {
+                let to = followed(view.value(&field)?.as_str()?, moved)?;
+                Some(Edit::set(field, Value::Str(to)))
+            })
+            .collect();
+        let schema = hive_record::schema_of(view);
+        if !edits.is_empty() && schema > SCHEMA_MAJOR {
+            return Err(RekeyError::new(TaskError::ReadOnly(view.id(), schema)));
+        }
+        Ok(edits)
     }
+}
+
+/// The reference with the new id of the document it names; `None` when that did not move. A mail
+/// is no document, whatever its Message-ID looks like.
+fn followed(uri: &str, moved: &BTreeMap<DocumentId, DocumentId>) -> Option<String> {
+    let Ok(Origin::Other(_)) = Origin::from_uri(uri) else {
+        return None;
+    };
+    let (scheme, id) = uri.split_once(':')?;
+    let new = moved.get(&id.parse().ok()?)?;
+    Some(format!("{scheme}:{new}"))
 }
