@@ -1,5 +1,6 @@
-//! Frozen documents: of this version, and what the released v0.8.0 made of them. A program that
-//! links v0.8.0 read `task-0.9.0.bin`, changed it in every way v0.8.0 can, and wrote the others.
+//! Frozen documents: of each version, and what the released version before made of them. A program
+//! that links v0.8.0 read `task-0.9.0.bin`, changed it in every way v0.8.0 can, and wrote the
+//! others. One that links v0.9.0 did the same with the documents of 0.10.0.
 
 use std::path::PathBuf;
 
@@ -111,4 +112,86 @@ fn a_vtodo_through_v0_8_0_is_the_same_task() {
     assert!(!import(&mut d, &text, 61), "it says nothing new");
     let ours = to_vtodo(&made);
     assert_eq!(ours.matches("\r\nPRIORITY:").count(), 1, "{ours}");
+}
+
+/// As [`write_fixtures`], with the program that links v0.9.0 after it:
+/// `cargo test -p hive-tasks --test core -- --ignored write_the_fixtures_of_0_10_0`.
+#[test]
+#[ignore = "writes the frozen fixtures; run only when adding a new sample"]
+fn write_the_fixtures_of_0_10_0() {
+    let (mut d, types) = full();
+    let patch = TaskPatch::default()
+        .next(true)
+        .depends_on(id(8), true)
+        .depends_on(id(10), true);
+    change(&mut d, &patch, &types, 4);
+    let settings = SettingsPatch::default()
+        .weight("factor/next", Some(weight(9000)))
+        .weight("type/x_bill/factor/blocked", Some(weight(-500)));
+    update_settings(&mut d, &Space::Local, &KEY, &settings, at(5)).unwrap();
+    for (name, doc) in [
+        ("task-0.10.0.bin", id(TASK)),
+        ("settings-0.10.0.bin", settings_id(&KEY)),
+    ] {
+        std::fs::write(file(name), d.snapshot(doc).unwrap()).unwrap();
+    }
+}
+
+/// Every field v0.9.0 does not know, and those it does.
+fn is_complete_0_10_0(t: &Task) {
+    is_complete(t);
+    assert!(t.next);
+    assert_eq!(t.depends_on, [id(8), id(10)].into());
+}
+
+/// The weights of the 0.10.0 sample.
+fn has_the_new_weights(d: &Device) {
+    let weights = load_settings(d, &Space::Local, &KEY).unwrap().weights;
+    assert_eq!(weights.get("factor/next"), Some(weight(9000)));
+    let of_bills = weights.get("type/x_bill/factor/blocked");
+    assert_eq!(of_bills, Some(weight(-500)));
+}
+
+#[test]
+fn format_guard_0_10_0() {
+    let t = task(&load("task-0.10.0.bin", id(TASK)));
+    is_complete_0_10_0(&t);
+    assert_eq!((t.status, t.done), (Status::Waiting, false));
+    has_the_new_weights(&load("settings-0.10.0.bin", settings_id(&KEY)));
+}
+
+#[test]
+fn v0_9_0_changes_a_task_and_settings_and_loses_nothing() {
+    let mut d = load("task-0.10.0-changed-by-0.9.0.bin", id(TASK));
+    let t = task(&d);
+    is_complete_0_10_0(&t);
+    assert_eq!(
+        (t.title.as_str(), t.notes.as_str()),
+        ("Changed by 0.9.0", "Notes.")
+    );
+    assert_eq!(t.due, Some("2027-01-25".parse().unwrap()));
+    assert_eq!((&t.status, t.is_deleted()), (&Status::Done, false));
+    let types = Types::standard().with([&bill()]);
+    let back = TaskPatch::default().next(false).depends_on(id(8), false);
+    assert!(change(&mut d, &back, &types, 900));
+    let t = task(&d);
+    assert!(!t.next && t.depends_on == [id(10)].into());
+    let settings = load("settings-0.10.0-changed-by-0.9.0.bin", settings_id(&KEY));
+    has_the_new_weights(&settings);
+    let read = load_settings(&settings, &Space::Local, &KEY).unwrap();
+    assert_eq!(read.weights.get("due/max"), Some(weight(7000)));
+}
+
+#[test]
+fn a_vtodo_through_v0_9_0_is_the_same_task() {
+    let before = task(&load("task-0.10.0.bin", id(TASK)));
+    let mut d = load("task-0.10.0-imported-by-0.9.0.bin", id(TASK));
+    let made = task(&d);
+    is_complete_0_10_0(&made);
+    assert_eq!(content(made), content(before.clone()));
+    let text = std::fs::read_to_string(file("task-0.10.0-exported-by-0.9.0.ics")).unwrap();
+    let mut other = device(3);
+    import(&mut other, &text, 60);
+    assert_eq!(content(task(&other)), content(before));
+    assert!(!import(&mut d, &text, 61), "it says nothing new");
 }
