@@ -5,11 +5,13 @@
 //!   of a newer schema major, stamping [`UPDATED_AT`].
 //! - [`ms`]/[`ts`]: timestamps as milliseconds in the document.
 //! - [`ical`]: content lines and the lossless `X-HIVE-FIELD-<NAME>` property names.
+//! - [`id`]: ids derived with a key of the space.
 //! - [`text`]: checks on typed text (no control or format characters, length).
 //! - `tools` (feature `tools`): what every module's tools share, so each module defines its
 //!   tools once (decision 13).
 
 pub mod ical;
+pub mod id;
 pub mod text;
 #[cfg(feature = "tools")]
 pub mod tools;

@@ -11,9 +11,7 @@ publish.workspace = true
 hive-sync.workspace = true
 hive-record.workspace = true
 jiff.workspace = true
-sha2.workspace = true
 thiserror.workspace = true
-uuid.workspace = true
 
 [lints]
 workspace = true

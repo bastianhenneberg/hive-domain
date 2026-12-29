@@ -97,6 +97,22 @@ fn derived_id_is_keyed_stable_and_versioned() {
     assert_ne!(acc, account_key(&k2, &a));
 }
 
+/// Other ids would be other documents: everybody would be there twice.
+#[test]
+fn derived_ids_are_frozen() {
+    let a = Address::parse("anna@example.org").unwrap();
+    let key = IdKey([1; 32]);
+    let ids = [0, 1].map(|generation| address_id(&key, &a, generation).to_string());
+    assert_eq!(
+        ids,
+        [
+            "68c94e32-1388-8e02-9197-96034ed1226b",
+            "6f9881e7-24e4-83f0-be52-45daf5e0e02f"
+        ]
+    );
+    assert_eq!(account_key(&key, &a).as_str(), "f55467413a337b67");
+}
+
 #[test]
 fn length_checked_after_lowercasing() {
     // 'İ' is 2 bytes, its lowercase 'i̇' 3: 30 of them pass as typed (60 bytes) but not lowercased.
