@@ -24,6 +24,7 @@ thiserror.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+criterion.workspace = true
 proptest.workspace = true
 
 [lints]
@@ -32,3 +33,7 @@ workspace = true
 [[test]]
 name = "tools"
 required-features = ["tools"]
+
+[[bench]]
+name = "urgency"
+harness = false

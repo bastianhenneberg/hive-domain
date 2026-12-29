@@ -6,6 +6,7 @@
 mod dates;
 mod devices;
 mod ical;
+mod parity;
 mod settings;
 mod status;
 mod tree;

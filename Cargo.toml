@@ -34,6 +34,7 @@ serde_json = "1.0.157"
 thiserror = "2.0.21"
 # Tests only: random values for mapping and rounding, and the time of ranking many tasks.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 uuid = { version = "1.30.0", default-features = false, features = ["std", "serde", "v7"] }
 
 [workspace.lints.rust]
