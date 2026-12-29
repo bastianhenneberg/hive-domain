@@ -5,13 +5,33 @@
 //! frozen: changing it makes stored documents unreadable. `hive-tasks` and `hive-calendar` keep
 //! fixtures that would turn red.
 //!
-//! No time zone database and no I/O: a zone is kept by name. Turning a zoned value into an
-//! instant is the caller's business (it has the zone rules).
+//! No time zone database and no I/O: a zone is kept by name. Whoever turns a zoned value into an
+//! instant gets the zone rules from its caller ([`TimeZones`]).
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
 use jiff::civil;
+use jiff::tz::{TimeZone, TimeZoneDatabase};
+
+/// Zone rules by name (`Europe/Berlin`), from the caller.
+pub trait TimeZones {
+    /// The zone, or `None` if unknown.
+    fn get(&self, tzid: &str) -> Option<TimeZone>;
+}
+
+impl TimeZones for TimeZoneDatabase {
+    fn get(&self, tzid: &str) -> Option<TimeZone> {
+        TimeZoneDatabase::get(self, tzid).ok()
+    }
+}
+
+impl TimeZones for BTreeMap<String, TimeZone> {
+    fn get(&self, tzid: &str) -> Option<TimeZone> {
+        BTreeMap::get(self, tzid).cloned()
+    }
+}
 
 /// A date, or a date and time, as in iCalendar.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

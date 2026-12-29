@@ -11,9 +11,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hive_sync::envelope::DocumentId;
-use hive_time::TimeValue;
+use hive_time::{TimeValue, TimeZones};
 use jiff::civil::{self, Weekday};
-use jiff::tz::{TimeZone, TimeZoneDatabase};
+use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp, ToSpan, Unit};
 
 use crate::event::{Event, EventEnd, EventStatus, Override};
@@ -24,24 +24,6 @@ use crate::rule::{DayRule, Frequency, RecurrenceRule, RuleEnd};
 /// longest real gap is a leap day across a century (`FREQ=DAILY;BYMONTH=2;BYMONTHDAY=29`,
 /// eight years ≈ 2 922 days).
 const EMPTY_PERIODS_MAX: u32 = 4_000;
-
-/// Zone rules by name (`Europe/Berlin`), from the caller.
-pub trait TimeZones {
-    /// The zone, or `None` if unknown.
-    fn get(&self, tzid: &str) -> Option<TimeZone>;
-}
-
-impl TimeZones for TimeZoneDatabase {
-    fn get(&self, tzid: &str) -> Option<TimeZone> {
-        TimeZoneDatabase::get(self, tzid).ok()
-    }
-}
-
-impl TimeZones for BTreeMap<String, TimeZone> {
-    fn get(&self, tzid: &str) -> Option<TimeZone> {
-        BTreeMap::get(self, tzid).cloned()
-    }
-}
 
 /// The time span to show, `[from, to)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

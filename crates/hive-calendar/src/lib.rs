@@ -35,9 +35,9 @@ pub use event::{
     remove_attendee, restore_event, set_attendee, update_event, update_occurrence,
 };
 pub use expand::{
-    ExpandProblem, Expansion, Occurrence, OccurrenceSpan, ProblemKind, TimeZones, Window, expand,
+    ExpandProblem, Expansion, Occurrence, OccurrenceSpan, ProblemKind, Window, expand,
 };
-pub use hive_time::TimeValue;
+pub use hive_time::{TimeValue, TimeZones};
 pub use ics::{IcsEvent, apply_ics, parse_ics, to_ics};
 pub use key::{KeyError, OccurrenceKey};
 pub use rule::{DayRule, Frequency, RecurrenceRule, RuleEnd, RuleError};
