@@ -56,16 +56,21 @@ pub fn parse_utc(s: &str) -> Option<Timestamp> {
 }
 
 /// The property name for a document field: `a-z` → `A-Z`, digits kept, `_` → `-`, every other
-/// byte `--HH`. Lossless for every name; for names of `a-z0-9_` the same as the first tasks
-/// form, so older texts read the same.
+/// byte `--HH`. Lossless for every name; for names of `a-z0-9_` with single underscores the same
+/// as the first tasks form, so older texts read the same.
+///
+/// An underscore next to another one, or before a byte that is written `--HH`, would read as
+/// part of an escape. It is written `--5F`.
 #[must_use]
 pub fn field_to_prop(field: &str) -> String {
+    let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    let bytes = field.as_bytes();
     let mut out = String::from(FIELD_PREFIX);
-    for b in field.bytes() {
+    for (i, &b) in bytes.iter().enumerate() {
         match b {
             b'a'..=b'z' => out.push(char::from(b.to_ascii_uppercase())),
             b'0'..=b'9' => out.push(char::from(b)),
-            b'_' => out.push('-'),
+            b'_' if bytes.get(i + 1).is_none_or(|&next| plain(next)) => out.push('-'),
             _ => {
                 let _ = write!(out, "--{b:02X}");
             }

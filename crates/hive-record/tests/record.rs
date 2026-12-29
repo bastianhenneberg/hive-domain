@@ -45,6 +45,42 @@ fn field_names_are_lossless() {
 }
 
 #[test]
+fn an_underscore_survives_anywhere() {
+    // Every name of up to five characters of these: each is written so that it reads back, and
+    // no two share a property.
+    let alphabet = ['a', '4', '_', '/', '-'];
+    let mut names = vec![String::new()];
+    let mut props = std::collections::BTreeMap::new();
+    for _ in 0..5 {
+        names = names
+            .iter()
+            .flat_map(|n| alphabet.iter().map(move |c| format!("{n}{c}")))
+            .collect();
+        for name in &names {
+            let prop = field_to_prop(name);
+            assert_eq!(
+                prop_to_field(&prop).as_deref(),
+                Some(name.as_str()),
+                "{prop}"
+            );
+            assert_eq!(props.insert(prop, name.clone()), None, "{name}");
+        }
+    }
+}
+
+#[test]
+fn only_an_ambiguous_underscore_is_escaped() {
+    for (field, prop) in [
+        ("data/a/b_c", "X-HIVE-FIELD-DATA--2FA--2FB-C"),
+        ("data/a/b__c", "X-HIVE-FIELD-DATA--2FA--2FB--5F-C"),
+        ("data/a_/b", "X-HIVE-FIELD-DATA--2FA--5F--2FB"),
+        ("_a_", "X-HIVE-FIELD--A-"),
+    ] {
+        assert_eq!(field_to_prop(field), prop);
+    }
+}
+
+#[test]
 fn old_task_field_form_reads_the_same() {
     // The first tasks form: upper case, `_` → `-`. Names of `a-z0-9_` are written the same.
     for (field, old) in [
