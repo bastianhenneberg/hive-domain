@@ -1,7 +1,7 @@
 use hive_sync::doc::Value;
 use hive_sync::envelope::Space;
 use hive_tasks::{
-    Due, FieldValue, NewTask, Priority, Status, Task, TaskPatch, Types, apply_vtodo, create_task,
+    Due, FieldValue, Priority, Status, Task, TaskPatch, Types, apply_vtodo, create_task,
     from_vtodo, load_task, to_vtodo,
 };
 use proptest::prelude::*;
@@ -37,18 +37,16 @@ pub(crate) fn content(mut t: Task) -> Task {
 pub(crate) fn full() -> (Device, Types) {
     let types = Types::standard().with(&[bill()]);
     let mut d = with_task(1);
-    let patch = TaskPatch {
-        priority: Some(Some(Priority::High)),
-        parent_id: Some(Some(id(9))),
-        origin: Some(Some(mail())),
-        type_key: Some(Some(key("x_bill"))),
-        stage: Some(Some(key("sent"))),
-        wait_until: Some(Some("2027-02-01".parse().unwrap())),
-        scheduled: Some(Some("2027-01-20T09:00:00[Europe/Berlin]".parse().unwrap())),
-        until: Some(Some("2027-12-31T23:59:59Z".parse().unwrap())),
-        rrule: Some(Some("FREQ=WEEKLY;BYDAY=MO,TU".into())),
-        ..with_value("amount", Some(euros(500)))
-    };
+    let patch = with_value("amount", Some(euros(500)))
+        .priority(Some(Priority::High))
+        .parent_id(Some(id(9)))
+        .origin(Some(mail()))
+        .type_key(Some(key("x_bill")))
+        .stage(Some(key("sent")))
+        .wait_until(Some("2027-02-01".parse().unwrap()))
+        .scheduled(Some("2027-01-20T09:00:00[Europe/Berlin]".parse().unwrap()))
+        .until(Some("2027-12-31T23:59:59Z".parse().unwrap()))
+        .rrule(Some("FREQ=WEEKLY;BYDAY=MO,TU".into()));
     change(&mut d, &patch, &types, 3);
     (d, types)
 }
@@ -93,10 +91,7 @@ fn every_status_has_its_word_and_comes_back_exactly() {
         (Status::Cancelled, "CANCELLED"),
     ] {
         let mut d = device(1);
-        let new = NewTask {
-            status: status.clone(),
-            ..new_task(TASK)
-        };
+        let new = new_task(TASK).status(status.clone());
         create_task(&mut d, &new, &Types::standard(), at(1)).unwrap();
         let ical = to_vtodo(&task(&d));
         assert!(ical.contains(&format!("STATUS:{word}\r\n")), "{ical}");
@@ -186,17 +181,12 @@ fn a_property_of_another_program_is_read_and_kept_word_for_word() {
     }
     assert!(!ical.contains("X-HIVE-FIELD-PRIORITY"));
     // Another field changes: the line stays. The priority changes: it goes.
-    let same = TaskPatch {
-        title: Some("Bread".into()),
-        priority: Some(Some(Priority::High)),
-        ..TaskPatch::default()
-    };
+    let same = TaskPatch::default()
+        .title("Bread")
+        .priority(Some(Priority::High));
     assert!(change(&mut d, &same, &types, 3));
     assert!(to_vtodo(&task(&d)).contains("PRIORITY:4\r\n"));
-    let low = TaskPatch {
-        priority: Some(Some(Priority::Low)),
-        ..TaskPatch::default()
-    };
+    let low = TaskPatch::default().priority(Some(Priority::Low));
     assert!(change(&mut d, &low, &types, 4));
     let ical = to_vtodo(&task(&d));
     assert!(ical.contains("PRIORITY:7\r\n") && !ical.contains("PRIORITY:4"));
@@ -216,10 +206,7 @@ fn a_foreign_date_of_completion_goes_when_the_task_is_opened() {
         task(&d).completed_at,
         Some("2027-01-15T09:00:00Z".parse().unwrap())
     );
-    let open = TaskPatch {
-        done: Some(false),
-        ..TaskPatch::default()
-    };
+    let open = TaskPatch::default().done(false);
     change(&mut d, &open, &types, 3);
     let t = task(&d);
     assert_eq!(
@@ -277,17 +264,12 @@ proptest! {
             let at = at(d * 86_400);
             Due::Utc(jiff::tz::TimeZone::UTC.to_datetime(at))
         });
-        let new = NewTask {
-            status,
-            priority,
-            parent_id: parent.map(id),
-            wait_until: day(days[0]),
-            scheduled: day(days[1]),
-            until: day(days[2]),
-            rrule,
-            title,
-            ..new_task(TASK)
-        };
+        let mut new = new_task(TASK).status(status);
+        new.title = title;
+        new.priority = priority;
+        new.parent_id = parent.map(id);
+        [new.wait_until, new.scheduled, new.until] = days.map(day);
+        new.rrule = rrule;
         let mut d = device(1);
         create_task(&mut d, &new, &Types::standard(), at(1)).unwrap();
         let ical = to_vtodo(&task(&d));

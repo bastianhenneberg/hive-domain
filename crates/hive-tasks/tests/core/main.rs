@@ -8,6 +8,7 @@ mod devices;
 mod ical;
 mod parity;
 mod settings;
+mod spaces;
 mod status;
 mod tree;
 mod types;
@@ -17,14 +18,17 @@ mod versions;
 use hive_sync::doc::{Actor, Edit, MemoryStore, Replica, Value};
 use hive_sync::envelope::{DocumentId, NoSeal, Space};
 use hive_tasks::{
-    Key, NewTask, Origin, Refusal, Task, TaskError, TaskPatch, Types, create_task, load_task,
-    update_task,
+    IdKey, Key, NewTask, Origin, Refusal, Task, TaskError, TaskPatch, Types, create_task,
+    load_task, update_task,
 };
 use jiff::Timestamp;
 
 pub(crate) type Device = Replica<MemoryStore, NoSeal>;
 
 pub(crate) const TASK: u8 = 2;
+
+/// The id key of the space `local`.
+pub(crate) const KEY: IdKey = IdKey([7; 32]);
 
 pub(crate) fn at(s: i64) -> Timestamp {
     Timestamp::from_second(1_800_000_000 + s).unwrap()

@@ -179,6 +179,7 @@ fn lists_schema() -> Json {
 
 /// A task as lists show it: no notes. A server keeps it beside the document.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TaskSummary {
     /// Id.
     pub id: DocumentId,
@@ -230,6 +231,7 @@ impl From<&Task> for TaskSummary {
 
 /// A list as `lists_list` shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ListSummary {
     /// Id.
     pub id: DocumentId,
@@ -255,6 +257,7 @@ impl From<&TaskList> for ListSummary {
 /// The summary of one document of this module.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Summary {
     /// A task.
     Task(TaskSummary),
@@ -290,6 +293,7 @@ pub fn summarize<S: DocStore + OutboxStore, L: Seal>(
 
 /// All tasks and lists of a space, as summaries.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Known {
     /// Tasks.
     pub tasks: Vec<TaskSummary>,
@@ -351,6 +355,7 @@ impl Known {
 /// Which tasks `tasks_list` shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Status {
     /// Not done.
     #[default]
@@ -364,6 +369,7 @@ pub enum Status {
 /// Arguments of `tasks_list`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct ListQuery {
     /// Only this list.
     #[serde(default)]
@@ -837,9 +843,10 @@ fn tool_error(e: TaskError, id: DocumentId) -> ToolError {
         TaskError::InvalidDue(e) => ToolError::InvalidArguments(format!("due: {e}")),
         TaskError::Invalid(m) => ToolError::InvalidArguments(m),
         TaskError::Refused(why) => ToolError::InvalidArguments(why.to_string()),
-        e @ (TaskError::Sync(_) | TaskError::Type(_) | TaskError::Weight(_)) => {
-            ToolError::internal(e)
-        }
+        e @ (TaskError::Sync(_)
+        | TaskError::WrongSpace(..)
+        | TaskError::Type(_)
+        | TaskError::Weight(_)) => ToolError::internal(e),
     }
 }
 

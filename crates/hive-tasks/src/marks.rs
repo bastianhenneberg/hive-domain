@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::setters::setters;
 use crate::{Now, Status, Task};
 
 /// Something true of a task now, to filter by.
@@ -33,6 +34,7 @@ pub enum Mark {
 
 /// What only the whole list knows of a task.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Relations {
     /// It is shown under another task ([`shown_parents`](crate::shown_parents)).
     pub is_subtask: bool,
@@ -40,6 +42,10 @@ pub struct Relations {
     pub has_subtasks: bool,
     /// Another unfinished task holds it up. Whoever keeps such dependencies says so.
     pub blocked: bool,
+}
+
+impl Relations {
+    setters!(value is_subtask: bool, value has_subtasks: bool, value blocked: bool);
 }
 
 /// Everything true of a task now. A finished task only is a parent or a subtask.

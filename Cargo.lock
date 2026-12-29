@@ -484,9 +484,7 @@ dependencies = [
  "hive-record",
  "hive-sync",
  "jiff",
- "sha2",
  "thiserror",
- "uuid",
 ]
 
 [[package]]
@@ -497,7 +495,9 @@ dependencies = [
  "icalendar",
  "jiff",
  "serde_json",
+ "sha2",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]
@@ -527,9 +527,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "sha2",
  "thiserror",
- "uuid",
 ]
 
 [[package]]

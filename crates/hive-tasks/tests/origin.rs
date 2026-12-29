@@ -34,17 +34,8 @@ fn device(actor: u8) -> Device {
 /// A device with one task from `origin`.
 fn with_task(actor: u8, origin: Option<Origin>) -> Device {
     let mut d = device(actor);
-    let task = NewTask {
-        id: id(2),
-        space: Space::Local,
-        list_id: id(1),
-        sort_key: "a".into(),
-        title: "Answer".into(),
-        notes: "Soon.".into(),
-        due: None,
-        origin,
-        ..NewTask::new(id(0), Space::Local, id(0), "", "")
-    };
+    let mut task = NewTask::new(id(2), Space::Local, id(1), "a", "Answer").notes("Soon.");
+    task.origin = origin;
     create_task(&mut d, &task, &Types::standard(), at(1)).unwrap();
     d
 }
@@ -58,10 +49,7 @@ fn stored(d: &Device) -> Option<Value> {
 }
 
 fn set(d: &mut Device, origin: Option<Origin>) -> bool {
-    let patch = TaskPatch {
-        origin: Some(origin),
-        ..TaskPatch::default()
-    };
+    let patch = TaskPatch::default().origin(origin);
     update_task(d, id(2), &patch, &Types::standard(), at(5))
         .unwrap()
         .is_some()
@@ -82,10 +70,7 @@ fn the_origin_is_set_changed_and_removed() {
     assert!(set(&mut d, Some(mail("other@example.org"))));
     assert_eq!(task(&d).origin, Some(mail("other@example.org")));
     // Another field leaves it alone.
-    let title = TaskPatch {
-        title: Some("Later".into()),
-        ..TaskPatch::default()
-    };
+    let title = TaskPatch::default().title("Later");
     update_task(&mut d, id(2), &title, &Types::standard(), at(6)).unwrap();
     assert_eq!(task(&d).origin, Some(mail("other@example.org")));
     assert!(set(&mut d, None));

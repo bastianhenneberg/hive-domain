@@ -8,6 +8,7 @@ use crate::Task;
 
 /// What the order of tasks and subtasks needs to know of one task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Node {
     /// The task.
     pub id: DocumentId,
@@ -15,6 +16,18 @@ pub struct Node {
     pub parent: Option<DocumentId>,
     /// In the trash.
     pub trashed: bool,
+}
+
+impl Node {
+    /// A task and what it says of its place.
+    #[must_use]
+    pub fn new(id: DocumentId, parent: Option<DocumentId>, trashed: bool) -> Self {
+        Self {
+            id,
+            parent,
+            trashed,
+        }
+    }
 }
 
 impl From<&Task> for Node {

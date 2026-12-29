@@ -6,10 +6,12 @@ use jiff::Timestamp;
 
 use crate::SCHEMA_MAJOR;
 use crate::fields::{CREATED_AT, DELETED_AT, DELETED_BY, KIND_LIST, NAME, SORT_KEY, UPDATED_AT};
+use crate::setters::setters;
 use crate::task::{TaskError, ms, ts, write};
 
 /// A task list.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TaskList {
     /// Id.
     pub id: DocumentId,
@@ -29,6 +31,7 @@ pub struct TaskList {
 
 /// Data for a new list.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NewList {
     /// Id.
     pub id: DocumentId,
@@ -42,11 +45,34 @@ pub struct NewList {
 
 /// Changes to a list; `None` leaves a field alone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ListPatch {
     /// New name.
     pub name: Option<String>,
     /// New position among lists.
     pub sort_key: Option<String>,
+}
+
+impl NewList {
+    /// A list with a name.
+    #[must_use]
+    pub fn new(
+        id: DocumentId,
+        space: Space,
+        name: impl Into<String>,
+        sort_key: impl Into<String>,
+    ) -> Self {
+        Self {
+            id,
+            space,
+            name: name.into(),
+            sort_key: sort_key.into(),
+        }
+    }
+}
+
+impl ListPatch {
+    setters!(some_text name, some_text sort_key);
 }
 
 /// Create a list.

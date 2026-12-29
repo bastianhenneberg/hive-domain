@@ -84,10 +84,7 @@ fn a_week_starts_when_the_person_says() {
 fn a_task_is_hidden_until_its_day() {
     let types = Types::standard();
     let mut d = with_task(1);
-    let hide = |until: &str| TaskPatch {
-        wait_until: Some(Some(date(until))),
-        ..TaskPatch::default()
-    };
+    let hide = |until: &str| TaskPatch::default().wait_until(Some(date(until)));
     let zones = zones();
     for (until, hidden) in [
         ("2027-01-16", true),
@@ -109,11 +106,7 @@ fn hidden_and_waiting_is_one_reason_and_planned_twice_is_one_too() {
     let factors = Factors::default();
     let levels = Levels::standard(&factors);
     let types = Types::standard();
-    let urgency = Urgency {
-        factors: &factors,
-        levels: &levels,
-        types: &types,
-    };
+    let urgency = Urgency::new(&factors, &levels, &types);
     let mut t = task(&with_task(1));
     let mut signals = Signals::default();
     let expect = |t: &Task, signals: &Signals, total: f64| {
@@ -153,11 +146,10 @@ fn the_other_marks() {
     let mut t = task(&with_task(1));
     t.status = Status::InProgress;
     t.scheduled = Some(date("2027-01-01"));
-    let relations = Relations {
-        is_subtask: true,
-        has_subtasks: true,
-        blocked: true,
-    };
+    let relations = Relations::default()
+        .is_subtask(true)
+        .has_subtasks(true)
+        .blocked(true);
     let zones = zones();
     assert_eq!(
         marks(&t, relations, &friday(&zones)),
@@ -178,10 +170,7 @@ fn a_finished_task_is_neither_overdue_nor_hidden() {
     t.wait_until = Some(date("2028-01-01"));
     t.scheduled = Some(date("2027-01-01"));
     t.until = Some(date("2027-01-01"));
-    let all = Relations {
-        blocked: true,
-        ..Relations::default()
-    };
+    let all = Relations::default().blocked(true);
     let zones = zones();
     assert_eq!(marks(&t, all, &friday(&zones)), BTreeSet::new());
     assert!(!t.is_listed(&friday(&zones)));
@@ -206,11 +195,11 @@ fn age_is_whole_days_and_never_below_zero() {
 fn a_date_is_set_and_taken_away() {
     let types = Types::standard();
     let mut d = with_task(1);
-    let all = |value: Option<Due>| TaskPatch {
-        wait_until: Some(value.clone()),
-        scheduled: Some(value.clone()),
-        until: Some(value),
-        ..TaskPatch::default()
+    let all = |value: Option<Due>| {
+        TaskPatch::default()
+            .wait_until(value.clone())
+            .scheduled(value.clone())
+            .until(value)
     };
     let day = date("2027-01-20T09:00:00[Europe/Berlin]");
     assert!(change(&mut d, &all(Some(day.clone())), &types, 2));
@@ -234,10 +223,7 @@ fn a_date_is_set_and_taken_away() {
 fn a_recurrence_rule_is_kept_as_written() {
     let types = Types::standard();
     let mut d = with_task(1);
-    let rule = |text: &str| TaskPatch {
-        rrule: Some(Some(text.into())),
-        ..TaskPatch::default()
-    };
+    let rule = |text: &str| TaskPatch::default().rrule(Some(text.into()));
     let weekly = "FREQ=WEEKLY;BYDAY=MO,TU;UNTIL=20271231T000000Z";
     assert!(change(&mut d, &rule(weekly), &types, 2));
     assert_eq!(task(&d).rrule.as_deref(), Some(weekly));

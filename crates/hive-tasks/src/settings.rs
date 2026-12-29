@@ -1,23 +1,26 @@
-//! The settings of a level: whether urgency is used at all, and the weights a person changed.
-//! One document per level, never deleted.
+//! The settings of a space: whether urgency is used at all, and the weights changed there. One
+//! document per space, never deleted.
 
 use std::collections::BTreeMap;
 
+use hive_record::id::IdKey;
 use hive_sync::doc::{DocStore, DocView, Edit, Replica, Value};
-use hive_sync::envelope::{ChangeHash, DocumentId, OutboxStore, Seal, Space};
+use hive_sync::envelope::{ChangeHash, OutboxStore, Seal, Space};
 use jiff::Timestamp;
 
 use crate::SCHEMA_MAJOR;
 use crate::fields::{KIND_SETTINGS, UPDATED_AT};
-use crate::ids::level_id;
+use crate::ids::{check_space, settings_id};
+use crate::setters::setters;
 use crate::task::{TaskError, ms, write};
 use crate::weights::{Weight, Weights, check};
 
 const URGENCY_ENABLED: &str = "urgency_enabled";
 const WEIGHT_PREFIX: &str = "weight/";
 
-/// The settings of a level.
+/// The settings of a space.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Settings {
     /// Whether tasks are ranked by urgency. On unless switched off.
     pub urgency_enabled: bool,
@@ -36,6 +39,7 @@ impl Default for Settings {
 
 /// Changes to settings; what is left out stays.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SettingsPatch {
     /// Rank by urgency or not.
     pub urgency_enabled: Option<bool>,
@@ -43,27 +47,34 @@ pub struct SettingsPatch {
     pub weights: BTreeMap<String, Option<Weight>>,
 }
 
-/// The id of the settings document of a level: always the same, so two devices that change
-/// settings offline change the same document.
-#[must_use]
-pub fn settings_id(space: &Space) -> DocumentId {
-    level_id(space, KIND_SETTINGS, "")
+impl SettingsPatch {
+    setters!(some urgency_enabled: bool);
+
+    /// Set one weight; `None` goes back to the level below.
+    #[must_use]
+    pub fn weight(mut self, path: impl Into<String>, weight: Option<Weight>) -> Self {
+        self.weights.insert(path.into(), weight);
+        self
+    }
 }
 
-/// The settings of a space's level; the defaults when nobody changed any. A weight this version
-/// cannot use is passed over, so the level below counts.
+/// The settings of a space; the defaults when nobody changed any. A weight this version cannot
+/// use is passed over, so the level below counts. `id_key` is the key of the space.
 ///
 /// # Errors
-/// Sync errors.
+/// [`TaskError::WrongSpace`] with the key of another space; sync errors.
 pub fn load_settings<S: DocStore + OutboxStore, L: Seal>(
     replica: &Replica<S, L>,
     space: &Space,
+    id_key: &IdKey,
 ) -> Result<Settings, TaskError> {
-    let id = settings_id(space);
+    let id = settings_id(id_key);
     if !replica.exists(id)? {
         return Ok(Settings::default());
     }
-    read_settings(&replica.view(id)?)
+    let view = replica.view(id)?;
+    check_space(&view, space)?;
+    read_settings(&view)
 }
 
 fn read_settings(view: &DocView) -> Result<Settings, TaskError> {
@@ -88,18 +99,23 @@ fn read_settings(view: &DocView) -> Result<Settings, TaskError> {
     Ok(settings)
 }
 
-/// Change the settings of a space's level. `None` when nothing differs.
+/// Change the settings of a space. `None` when nothing differs. `id_key` is the key of the space.
 ///
 /// # Errors
-/// [`TaskError::Weight`], [`TaskError::ReadOnly`], sync errors.
+/// [`TaskError::Weight`], [`TaskError::WrongSpace`] with the key of another space,
+/// [`TaskError::ReadOnly`], sync errors.
 pub fn update_settings<S: DocStore + OutboxStore, L: Seal>(
     replica: &mut Replica<S, L>,
     space: &Space,
+    id_key: &IdKey,
     patch: &SettingsPatch,
     at: Timestamp,
 ) -> Result<Option<ChangeHash>, TaskError> {
-    let id = settings_id(space);
+    let id = settings_id(id_key);
     let exists = replica.exists(id)?;
+    if exists {
+        check_space(&replica.view(id)?, space)?;
+    }
     let mut edits = Vec::new();
     if let Some(enabled) = patch.urgency_enabled {
         edits.push(Edit::set(URGENCY_ENABLED, Value::Bool(enabled)));

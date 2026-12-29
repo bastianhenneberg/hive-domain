@@ -21,12 +21,7 @@ fn zoned_due_with_invalid_tzid_is_rejected() {
     let mut r = Replica::new(MemoryStore::new(), NoSeal).with_actor(space.clone(), Actor([1; 16]));
     create_list(
         &mut r,
-        &NewList {
-            id: id(1),
-            space: space.clone(),
-            name: "privat".into(),
-            sort_key: "a".into(),
-        },
+        &NewList::new(id(1), space.clone(), "privat", "a"),
         at,
     )
     .unwrap();
@@ -34,38 +29,22 @@ fn zoned_due_with_invalid_tzid_is_rejected() {
         local: date(2026, 12, 24).at(9, 0, 0, 0),
         tzid: String::new(),
     };
-    let mut task = NewTask {
-        id: id(2),
-        space,
-        list_id: id(1),
-        sort_key: "a".into(),
-        title: "t".into(),
-        notes: String::new(),
-        due: Some(bad.clone()),
-        origin: None,
-        ..NewTask::new(id(0), Space::Local, id(0), "", "")
-    };
+    let mut task = NewTask::new(id(2), space, id(1), "a", "t").due(bad.clone());
     assert!(matches!(
         create_task(&mut r, &task, &Types::standard(), at),
         Err(TaskError::InvalidDue(_))
     ));
     task.due = None;
     create_task(&mut r, &task, &Types::standard(), at).unwrap();
-    let patch = TaskPatch {
-        due: Some(Some(bad)),
-        ..TaskPatch::default()
-    };
+    let patch = TaskPatch::default().due(Some(bad));
     assert!(matches!(
         update_task(&mut r, id(2), &patch, &Types::standard(), at),
         Err(TaskError::InvalidDue(_))
     ));
-    let good = TaskPatch {
-        due: Some(Some(Due::Zoned {
-            local: date(2026, 12, 24).at(9, 0, 0, 0),
-            tzid: "Europe/Berlin".into(),
-        })),
-        ..TaskPatch::default()
-    };
+    let good = TaskPatch::default().due(Some(Due::Zoned {
+        local: date(2026, 12, 24).at(9, 0, 0, 0),
+        tzid: "Europe/Berlin".into(),
+    }));
     assert!(
         update_task(&mut r, id(2), &good, &Types::standard(), at)
             .unwrap()

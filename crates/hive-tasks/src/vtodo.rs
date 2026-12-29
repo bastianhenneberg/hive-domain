@@ -59,6 +59,7 @@ const EXACT: [&str; 10] = [
 
 /// A parsed VTODO.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct VTodo {
     /// `UID`.
     pub id: DocumentId,

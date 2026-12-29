@@ -1,39 +1,32 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use hive_sync::doc::{Edit, Value};
 use hive_sync::envelope::Space;
 use hive_tasks::{
     ChoiceOption, CoreField, Due, FieldDef, FieldKind, FieldName, FieldValue, InvalidKey, Key,
-    NewTask, Origin, Problem, Refusal, Rule, StageDef, Status, TaskError, TaskPatch, TypeDef,
-    TypeError, Types, create_task, load_types, problems, save_type,
+    Origin, Problem, Refusal, Rule, StageDef, Status, TaskError, TaskPatch, TypeDef, TypeError,
+    Types, create_task, load_type, load_types, problems, save_type, type_id,
 };
 use proptest::prelude::*;
 
-use crate::{Device, at, change, device, id, key, mail, new_task, refused, task, with_task};
+use crate::{
+    Device, KEY, at, change, device, id, key, mail, new_task, refused, task, text, with_task,
+};
 
 /// A bill: amount required, a choice, stages on the way.
 pub(crate) fn bill() -> TypeDef {
     let mut bill = TypeDef::new(key("x_bill"), "Bill");
-    let amount = FieldDef {
-        rule: Some(Rule::Required),
-        currency: Some("EUR".parse().unwrap()),
-        ..FieldDef::new(FieldKind::Amount, "Amount")
-    };
+    let amount = FieldDef::new(FieldKind::Amount, "Amount")
+        .rule(Rule::Required)
+        .currency("EUR".parse().unwrap());
     let mut color = FieldDef::new(FieldKind::Choice, "Color");
     for name in ["Blue", "Red"] {
-        let option = ChoiceOption {
-            name: name.into(),
-            ..ChoiceOption::default()
-        };
+        let option = ChoiceOption::new(name);
         color.options.insert(key(&name.to_lowercase()), option);
     }
     bill.fields = BTreeMap::from([(key("amount"), amount), (key("color"), color)]);
     for (stage, status) in [("checked", Status::InProgress), ("sent", Status::Waiting)] {
-        let stage_def = StageDef {
-            name: stage.into(),
-            order: 0,
-            status,
-            removed: false,
-        };
+        let stage_def = StageDef::new(stage, status);
         bill.stages.insert(key(stage), stage_def);
     }
     bill
@@ -47,17 +40,11 @@ pub(crate) fn euros(minor: i64) -> FieldValue {
 }
 
 pub(crate) fn to_type(of_type: Option<&str>) -> TaskPatch {
-    TaskPatch {
-        type_key: Some(of_type.map(key)),
-        ..TaskPatch::default()
-    }
+    TaskPatch::default().type_key(of_type.map(key))
 }
 
 pub(crate) fn with_value(field: &str, value: Option<FieldValue>) -> TaskPatch {
-    TaskPatch {
-        data: BTreeMap::from([(key(field), value)]),
-        ..TaskPatch::default()
-    }
+    TaskPatch::default().field(key(field), value)
 }
 
 fn in_force(d: &Device) -> Types {
@@ -65,11 +52,13 @@ fn in_force(d: &Device) -> Types {
 }
 
 fn save(d: &mut Device, def: &TypeDef, s: i64) -> bool {
-    save_type(d, &Space::Local, def, at(s)).unwrap().is_some()
+    save_type(d, &Space::Local, &KEY, def, at(s))
+        .unwrap()
+        .is_some()
 }
 
 fn not_saved(d: &mut Device, def: &TypeDef) -> TypeError {
-    match save_type(d, &Space::Local, def, at(900)) {
+    match save_type(d, &Space::Local, &KEY, def, at(900)) {
         Err(TaskError::Type(why)) => why,
         other => panic!("saved: {other:?}"),
     }
@@ -80,10 +69,7 @@ pub(crate) fn with_bill(actor: u8) -> (Device, Types) {
     let mut d = with_task(actor);
     assert!(save(&mut d, &bill(), 2));
     let types = in_force(&d);
-    let patch = TaskPatch {
-        type_key: to_type(Some("x_bill")).type_key,
-        ..with_value("amount", Some(euros(10_000)))
-    };
+    let patch = with_value("amount", Some(euros(10_000))).type_key(Some(key("x_bill")));
     assert!(change(&mut d, &patch, &types, 3));
     (d, types)
 }
@@ -128,11 +114,9 @@ fn a_saved_type_reads_back_as_it_was() {
     def.core.insert(CoreField::Due, Rule::Required);
     def.core.insert(CoreField::Parent, Rule::Forbidden);
     def.counts.insert(key("priority"));
-    let reference = FieldDef {
-        target: Some(key("contact")),
-        order: 3,
-        ..FieldDef::new(FieldKind::Reference, "Customer")
-    };
+    let reference = FieldDef::new(FieldKind::Reference, "Customer")
+        .target(key("contact"))
+        .order(3);
     def.fields.insert(key("customer"), reference);
     assert!(save(&mut d, &def, 1));
     assert_eq!(
@@ -192,9 +176,8 @@ fn a_type_that_makes_no_sense_is_refused() {
         ),
         (
             with(&|t| {
-                let options = BTreeMap::from([(key("a"), ChoiceOption::default())]);
                 let text = FieldDef::new(FieldKind::Text, "F");
-                field(t, FieldDef { options, ..text });
+                field(t, text.option(key("a"), ChoiceOption::default()));
             }),
             TypeError::NoChoice(key("f")),
         ),
@@ -233,24 +216,17 @@ fn every_kind_of_value_reads_back() {
     for (name, value) in &values {
         let mut field = FieldDef::new(value.kind(), *name);
         if value.kind() == FieldKind::Choice {
-            let option = ChoiceOption {
-                name: "A".into(),
-                ..ChoiceOption::default()
-            };
+            let option = ChoiceOption::new("A");
             field.options.insert(key("a"), option);
         }
         def.fields.insert(key(name), field);
     }
     save(&mut d, &def, 2);
     let types = in_force(&d);
-    let patch = TaskPatch {
-        type_key: Some(Some(key("x_all"))),
-        data: values
-            .iter()
-            .map(|(name, value)| (key(name), Some(value.clone())))
-            .collect(),
-        ..TaskPatch::default()
-    };
+    let mut patch = to_type(Some("x_all"));
+    for (name, value) in &values {
+        patch = patch.field(key(name), Some(value.clone()));
+    }
     assert!(change(&mut d, &patch, &types, 3));
     let t = task(&d);
     for (name, value) in values {
@@ -306,24 +282,15 @@ fn a_mail_task_has_an_origin() {
     let missing = || problem(Problem::Missing(FieldName::Core(CoreField::Origin)));
     let mut d = with_task(1);
     assert_eq!(refused(&mut d, &to_type(Some("mail")), &types), missing());
-    let new = NewTask {
-        type_key: Some(key("mail")),
-        ..new_task(5)
-    };
+    let new = new_task(5).type_key(key("mail"));
     match create_task(&mut d, &new, &types, at(5)) {
         Err(TaskError::Refused(why)) => assert_eq!(why, missing()),
         other => panic!("{other:?}"),
     }
     assert!(!d.exists(id(5)).unwrap());
-    let with_origin = TaskPatch {
-        origin: Some(Some(mail())),
-        ..to_type(Some("mail"))
-    };
+    let with_origin = to_type(Some("mail")).origin(Some(mail()));
     assert!(change(&mut d, &with_origin, &types, 6));
-    let without = TaskPatch {
-        origin: Some(None),
-        ..TaskPatch::default()
-    };
+    let without = TaskPatch::default().origin(None);
     assert_eq!(refused(&mut d, &without, &types), missing());
     // Its own fields are all optional.
     let subject = with_value("subject", Some(FieldValue::Text("Hello".into())));
@@ -333,11 +300,9 @@ fn a_mail_task_has_an_origin() {
 #[test]
 fn origin_and_data_survive_a_change_of_type() {
     let (mut d, types) = with_bill(1);
-    let origin = TaskPatch {
-        origin: Some(Some(mail())),
-        stage: Some(Some(key("sent"))),
-        ..TaskPatch::default()
-    };
+    let origin = TaskPatch::default()
+        .origin(Some(mail()))
+        .stage(Some(key("sent")));
     change(&mut d, &origin, &types, 4);
     for other in [Some("mail"), None, Some("task")] {
         assert!(change(&mut d, &to_type(other), &types, 5) || other == Some("task"));
@@ -359,10 +324,7 @@ fn origin_and_data_survive_a_change_of_type() {
 fn a_level_adds_and_tightens_but_never_loosens() {
     let mut tight = TypeDef::new(key("mail"), "");
     tight.core.insert(CoreField::Due, Rule::Required);
-    let account = FieldDef {
-        rule: Some(Rule::Required),
-        ..FieldDef::default()
-    };
+    let account = FieldDef::default().rule(Rule::Required);
     tight.fields.insert(key("account"), account);
     let mut loose = TypeDef::new(key("mail"), "Letter");
     loose.core.insert(CoreField::Origin, Rule::Forbidden);
@@ -413,10 +375,7 @@ fn a_removed_field_stays_readable() {
         Refusal::RemovedField(key("amount"))
     );
     // An entry that is gone may stay, but not be chosen again.
-    let title = TaskPatch {
-        title: Some("Paid".into()),
-        ..TaskPatch::default()
-    };
+    let title = TaskPatch::default().title("Paid");
     assert!(change(&mut d, &title, &types, 6));
     assert!(
         change(&mut d, &with_value("amount", None), &types, 7),
@@ -437,16 +396,10 @@ fn a_removed_field_stays_readable() {
 #[test]
 fn a_removed_type_keeps_its_tasks() {
     let (mut d, _) = with_bill(1);
-    let removed = TypeDef {
-        removed: true,
-        ..bill()
-    };
+    let removed = bill().removed(true);
     assert!(save(&mut d, &removed, 4));
     let types = in_force(&d);
-    let done = TaskPatch {
-        done: Some(true),
-        ..TaskPatch::default()
-    };
+    let done = TaskPatch::default().done(true);
     assert!(change(&mut d, &done, &types, 5));
     assert_eq!(task(&d).field(&key("amount"), &types), Some(euros(10_000)));
     assert!(problems(&task(&d), &types).contains(&Problem::RemovedType(key("x_bill"))));
@@ -469,11 +422,7 @@ fn a_type_nobody_here_knows_is_shown_and_its_task_still_works() {
         problems(&t, &types),
         BTreeSet::from([Problem::UnknownType(key("x_bill"))])
     );
-    let edit = TaskPatch {
-        title: Some("Bread".into()),
-        status: Some(Status::Done),
-        ..TaskPatch::default()
-    };
+    let edit = TaskPatch::default().title("Bread").status(Status::Done);
     assert!(change(&mut d, &edit, &types, 5));
     assert_eq!(
         refused(&mut d, &with_value("amount", None), &types),
@@ -489,10 +438,7 @@ fn a_type_nobody_here_knows_is_shown_and_its_task_still_works() {
 #[test]
 fn a_stage_brings_its_status() {
     let (mut d, types) = with_bill(1);
-    let stage = |s: &str| TaskPatch {
-        stage: Some(Some(key(s))),
-        ..TaskPatch::default()
-    };
+    let stage = |s: &str| TaskPatch::default().stage(Some(key(s)));
     assert!(change(&mut d, &stage("sent"), &types, 4));
     let t = task(&d);
     assert_eq!(
@@ -504,16 +450,10 @@ fn a_stage_brings_its_status() {
     let t = task(&d);
     assert_eq!((t.stage(&types), &t.status), (None, &Status::Done));
     assert!(change(&mut d, &stage("checked"), &types, 6));
-    let other = TaskPatch {
-        status: Some(Status::Waiting),
-        ..TaskPatch::default()
-    };
+    let other = TaskPatch::default().status(Status::Waiting);
     assert!(change(&mut d, &other, &types, 7));
     assert_eq!(task(&d).stages.len(), 0);
-    let both = TaskPatch {
-        status: Some(Status::Done),
-        ..stage("sent")
-    };
+    let both = stage("sent").status(Status::Done);
     assert_eq!(refused(&mut d, &both, &types), Refusal::TwoStates);
     assert_eq!(
         refused(&mut d, &stage("lost"), &types),
@@ -528,11 +468,9 @@ fn an_incomplete_task_can_still_be_finished() {
     crate::raw(&mut d, "data/x_bill/amount", hive_sync::doc::Value::Null, 4);
     let missing = Problem::Missing(FieldName::Own(key("amount")));
     assert_eq!(problems(&task(&d), &types), BTreeSet::from([missing]));
-    let done = TaskPatch {
-        done: Some(true),
-        due: Some(Some(Due::Date("2027-01-04".parse().unwrap()))),
-        ..TaskPatch::default()
-    };
+    let done = TaskPatch::default()
+        .done(true)
+        .due(Some(Due::Date("2027-01-04".parse().unwrap())));
     assert!(change(&mut d, &done, &types, 5));
     let green = with_value("color", Some(FieldValue::Choice(key("green"))));
     assert_eq!(
@@ -546,10 +484,7 @@ fn an_incomplete_task_can_still_be_finished() {
 fn a_reference_points_to_the_right_kind_of_thing() {
     let mut d = with_task(1);
     let mut def = TypeDef::new(key("x_call"), "Call");
-    let whom = FieldDef {
-        target: Some(key("contact")),
-        ..FieldDef::new(FieldKind::Reference, "Whom")
-    };
+    let whom = FieldDef::new(FieldKind::Reference, "Whom").target(key("contact"));
     def.fields.insert(key("whom"), whom);
     save(&mut d, &def, 2);
     let types = in_force(&d);
@@ -605,5 +540,131 @@ fn what_is_no_number_is_refused() {
         &"1".repeat(31),
     ] {
         assert!(bad.parse::<hive_tasks::Decimal>().is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn the_factors_that_count_can_be_taken_back() {
+    let mut d = device(1);
+    let plain = TypeDef::new(key("x_routine"), "Routine");
+    let next = plain.clone().counting(key("next"));
+    let read = |d: &Device| load_types(d, &Space::Local).unwrap().remove(0).counts;
+    assert!(save(&mut d, &next, 1));
+    assert!(save(&mut d, &plain.clone().counting(key("due")), 2));
+    assert_eq!(read(&d), BTreeSet::from([key("due")]));
+    assert!(save(&mut d, &plain, 3));
+    assert_eq!(read(&d), BTreeSet::new());
+    assert!(!save(&mut d, &plain, 4), "it is taken back already");
+    assert!(save(&mut d, &next, 5));
+    assert_eq!(read(&d), BTreeSet::from([key("next")]));
+}
+
+/// Fields of a type as a newer app may write them.
+fn from_a_newer_app(d: &mut Device, fields: &[(&'static str, Value)], s: i64) {
+    let edits: Vec<Edit> = fields
+        .iter()
+        .map(|(field, value)| Edit::set(*field, value.clone()))
+        .collect();
+    let of_type = type_id(&KEY, &key("x_bill"));
+    d.edit(of_type, &edits, at(s)).unwrap();
+}
+
+fn loaded(d: &Device) -> TypeDef {
+    load_type(d, type_id(&KEY, &key("x_bill"))).unwrap().def
+}
+
+#[test]
+fn what_this_version_cannot_read_stays_when_the_type_is_saved() {
+    let mut d = device(1);
+    save(&mut d, &bill(), 1);
+    let newer = [
+        ("core/due", text("recommended")),
+        ("core/assignee", text("required")),
+        ("counts/due", Value::Int(2)),
+        ("field/amount/rule", text("recommended")),
+        ("field/amount/currency", text("bitcoin")),
+        ("field/amount/target", text("Not a key")),
+        ("field/amount/order", text("first")),
+        ("field/amount/unit", text("kg")),
+        ("field/color/option/blue/order", text("last")),
+        ("field/color/option/blue/name", Value::Int(1)),
+        ("stage/sent/order", text("last")),
+    ];
+    from_a_newer_app(&mut d, &newer, 2);
+    let of_type = type_id(&KEY, &key("x_bill"));
+    let stored = |d: &Device, field: &str| d.view(of_type).unwrap().value(field);
+    let mut def = loaded(&d);
+    def.name = "Invoice".into();
+    assert!(save(&mut d, &def, 3));
+    for (field, value) in &newer {
+        assert_eq!(stored(&d, field).as_ref(), Some(value), "{field}");
+    }
+    assert_eq!(loaded(&d).name, "Invoice");
+    // Said on purpose, a rule takes its place.
+    def.core.insert(CoreField::Due, Rule::Required);
+    def.fields.get_mut(&key("amount")).unwrap().order = 4;
+    assert!(save(&mut d, &def, 4));
+    assert_eq!(stored(&d, "core/due"), Some(text("required")));
+    assert_eq!(stored(&d, "field/amount/order"), Some(Value::Int(4)));
+    assert_eq!(stored(&d, "field/amount/rule"), Some(text("recommended")));
+}
+
+#[test]
+fn a_type_with_a_field_of_a_newer_kind_can_be_changed() {
+    let mut d = device(1);
+    save(&mut d, &bill(), 1);
+    let newer = [
+        ("field/place/kind", text("location")),
+        ("field/place/name", text("Place")),
+        ("field/place/option/home/name", text("Home")),
+        ("field/half/order", Value::Int(1)),
+        ("stage/sent/status", text("someday")),
+    ];
+    from_a_newer_app(&mut d, &newer, 2);
+    let of_type = type_id(&KEY, &key("x_bill"));
+    let mut def = loaded(&d);
+    def.name = "Invoice".into();
+    assert!(save(&mut d, &def, 3));
+    let view = d.view(of_type).unwrap();
+    for (field, value) in &newer {
+        assert_eq!(view.value(field).as_ref(), Some(value), "{field}");
+    }
+    // Such a field can be renamed and taken away, but it stays what it is.
+    let place = def.fields.get_mut(&key("place")).unwrap();
+    place.name = "Where".into();
+    place.removed = true;
+    assert!(save(&mut d, &def, 4));
+    assert_eq!(loaded(&d), def);
+    let mut other = def.clone();
+    other.fields.get_mut(&key("place")).unwrap().kind = Some(FieldKind::Text);
+    assert_eq!(
+        not_saved(&mut d, &other),
+        TypeError::KindFixed(key("place"))
+    );
+    // None of this makes room for a new one nobody here knows.
+    let unknown = FieldDef::new(FieldKind::Unknown("location".into()), "There");
+    let more = def.clone().field(key("there"), unknown);
+    assert_eq!(not_saved(&mut d, &more), TypeError::NoKind(key("there")));
+    let stage = StageDef::new("Later", Status::Unknown("someday".into()));
+    let more = def.stage(key("later"), stage);
+    assert_eq!(not_saved(&mut d, &more), TypeError::NoStatus(key("later")));
+}
+
+#[test]
+fn what_is_taken_away_keeps_the_day_it_went() {
+    let mut d = device(1);
+    save(&mut d, &bill(), 1);
+    let mut gone = bill().removed(true);
+    gone.stages.get_mut(&key("sent")).unwrap().removed = true;
+    let color = gone.fields.get_mut(&key("color")).unwrap();
+    color.removed = true;
+    color.options.get_mut(&key("red")).unwrap().removed = true;
+    assert!(save(&mut d, &gone, 5));
+    gone.name = "Old bill".into();
+    assert!(save(&mut d, &gone, 9));
+    let view = d.view(type_id(&KEY, &key("x_bill"))).unwrap();
+    for of in ["", "stage/sent/", "field/color/", "field/color/option/red/"] {
+        let day = view.value(&format!("{of}deleted_at"));
+        assert_eq!(day, Some(Value::Int(at(5).as_millisecond())), "{of}");
     }
 }

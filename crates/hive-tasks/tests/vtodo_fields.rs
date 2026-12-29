@@ -23,12 +23,7 @@ fn device(actor: u8) -> Replica<MemoryStore, NoSeal> {
         Replica::new(MemoryStore::new(), NoSeal).with_actor(Space::Local, Actor([actor; 16]));
     create_list(
         &mut r,
-        &NewList {
-            id: id(1),
-            space: Space::Local,
-            name: "privat".into(),
-            sort_key: "a".into(),
-        },
+        &NewList::new(id(1), Space::Local, "privat", "a"),
         at(0),
     )
     .unwrap();
@@ -36,17 +31,7 @@ fn device(actor: u8) -> Replica<MemoryStore, NoSeal> {
 }
 
 fn task() -> NewTask {
-    NewTask {
-        id: id(2),
-        space: Space::Local,
-        list_id: id(1),
-        sort_key: "a".into(),
-        title: "Milch".into(),
-        notes: String::new(),
-        due: None,
-        origin: None,
-        ..NewTask::new(id(0), Space::Local, id(0), "", "")
-    }
+    NewTask::new(id(2), Space::Local, id(1), "a", "Milch")
 }
 
 #[test]

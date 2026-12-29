@@ -4,17 +4,11 @@ use hive_tasks::{Priority, Refusal, Status, TaskPatch, Types, create_task};
 use crate::{at, change, device, new_task, raw, refused, task, text, with_task};
 
 fn to(status: Status) -> TaskPatch {
-    TaskPatch {
-        status: Some(status),
-        ..TaskPatch::default()
-    }
+    TaskPatch::default().status(status)
 }
 
 fn ticked(done: bool) -> TaskPatch {
-    TaskPatch {
-        done: Some(done),
-        ..TaskPatch::default()
-    }
+    TaskPatch::default().done(done)
 }
 
 #[test]
@@ -92,10 +86,7 @@ fn an_old_app_opens_a_task_again_and_no_old_date_is_left() {
 
 #[test]
 fn done_and_status_together_are_refused() {
-    let both = TaskPatch {
-        status: Some(Status::Done),
-        ..ticked(true)
-    };
+    let both = ticked(true).status(Status::Done);
     let why = refused(&mut with_task(1), &both, &Types::standard());
     assert_eq!(why, Refusal::TwoStates);
 }
@@ -114,19 +105,13 @@ fn what_a_newer_app_wrote_is_shown_and_not_written() {
         refused(&mut d, &status, &types),
         Refusal::UnknownKey("later".into())
     );
-    let priority = TaskPatch {
-        priority: Some(Some(Priority::Unknown("extreme".into()))),
-        ..TaskPatch::default()
-    };
+    let priority = TaskPatch::default().priority(Some(Priority::Unknown("worse".into())));
     assert_eq!(
         refused(&mut d, &priority, &types),
-        Refusal::UnknownKey("extreme".into())
+        Refusal::UnknownKey("worse".into())
     );
     // Everything else about it can be changed, and the two stay.
-    let title = TaskPatch {
-        title: Some("Bread".into()),
-        ..TaskPatch::default()
-    };
+    let title = TaskPatch::default().title("Bread");
     assert!(change(&mut d, &title, &types, 4));
     let after = task(&d);
     assert_eq!((after.status, after.priority), (t.status, t.priority));
@@ -156,10 +141,7 @@ fn a_value_of_another_form_is_kept_until_it_is_replaced() {
     }
     let mut d = with_task(1);
     raw(&mut d, "priority", Value::Int(2), 2);
-    let none = TaskPatch {
-        priority: Some(None),
-        ..TaskPatch::default()
-    };
+    let none = TaskPatch::default().priority(None);
     assert!(
         change(&mut d, &none, &types, 3),
         "clearing it says something"
@@ -171,10 +153,7 @@ fn a_value_of_another_form_is_kept_until_it_is_replaced() {
 fn a_priority_is_set_changed_and_taken_away() {
     let types = Types::standard();
     let mut d = with_task(1);
-    let set = |priority| TaskPatch {
-        priority: Some(priority),
-        ..TaskPatch::default()
-    };
+    let set = |priority| TaskPatch::default().priority(priority);
     assert!(!change(&mut d, &set(None), &types, 2), "it has none");
     for priority in Priority::KNOWN {
         assert!(change(&mut d, &set(Some(priority.clone())), &types, 3));
@@ -192,13 +171,33 @@ fn a_plain_new_task_writes_nothing_an_old_app_does_not_know() {
         assert!(!fields.contains(&field.to_owned()), "{field}");
     }
     let mut d = device(2);
-    let new = hive_tasks::NewTask {
-        status: Status::Done,
-        priority: Some(Priority::High),
-        ..new_task(crate::TASK)
-    };
+    let new = new_task(crate::TASK)
+        .status(Status::Done)
+        .priority(Priority::High);
     create_task(&mut d, &new, &Types::standard(), at(5)).unwrap();
     let t = task(&d);
     assert_eq!((t.done, t.completed_at), (true, Some(at(5))));
     assert_eq!(t.priority, Some(Priority::High));
+}
+
+#[test]
+fn a_form_that_sends_back_an_unknown_value_as_it_was_is_not_refused() {
+    let types = Types::standard();
+    let mut d = with_task(1);
+    raw(&mut d, "status", text("someday"), 2);
+    raw(&mut d, "priority", text("extreme"), 3);
+    let t = task(&d);
+    let same = TaskPatch::default()
+        .status(t.status.clone())
+        .priority(t.priority.clone());
+    assert!(!change(&mut d, &same, &types, 4));
+    assert!(change(&mut d, &same.clone().title("Bread"), &types, 5));
+    let after = task(&d);
+    assert_eq!((after.title.as_str(), after.status), ("Bread", t.status));
+    assert_eq!(after.priority, t.priority);
+    let other = same.priority(Some(Priority::Unknown("worse".into())));
+    assert_eq!(
+        refused(&mut d, &other, &types),
+        Refusal::UnknownKey("worse".into())
+    );
 }

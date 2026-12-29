@@ -10,17 +10,11 @@ use proptest::prelude::*;
 use crate::{Device, TASK, at, change, id, new_task, refused, task, with_task};
 
 fn under(parent: u8) -> TaskPatch {
-    TaskPatch {
-        parent_id: Some(Some(id(parent))),
-        ..TaskPatch::default()
-    }
+    TaskPatch::default().parent_id(Some(id(parent)))
 }
 
 fn add(d: &mut Device, n: u8, parent: u8) {
-    let new = NewTask {
-        parent_id: Some(id(parent)),
-        ..new_task(n)
-    };
+    let new = new_task(n).parent_id(id(parent));
     create_task(d, &new, &Types::standard(), at(2)).unwrap();
 }
 
@@ -89,10 +83,7 @@ fn a_circle_of_others_does_not_stop_a_change() {
     let parent = hive_sync::doc::Edit::set("parent_id", crate::text(&id(4).to_string()));
     d.edit(id(3), &[parent], at(5)).unwrap();
     assert!(change(&mut d, &under(4), &Types::standard(), 6));
-    let title = TaskPatch {
-        title: Some("Renamed".into()),
-        ..TaskPatch::default()
-    };
+    let title = TaskPatch::default().title("Renamed");
     let changed = update_task(&mut d, id(3), &title, &Types::standard(), at(7)).unwrap();
     assert!(changed.is_some());
 }
@@ -108,7 +99,7 @@ proptest! {
         let mut nodes: Vec<Node> = parents
             .iter()
             .zip(0_u8..)
-            .map(|(&(parent, trashed), n)| Node { id: id(n), parent: parent.map(id), trashed })
+            .map(|(&(parent, trashed), n)| Node::new(id(n), parent.map(id), trashed))
             .collect();
         let shown = shown_parents(&nodes);
         for node in &nodes {

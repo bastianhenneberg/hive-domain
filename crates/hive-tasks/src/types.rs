@@ -7,18 +7,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use hive_record::id::IdKey;
 use hive_record::text::check_line;
 use hive_sync::doc::{DocStore, DocView, Edit, Replica, Value};
 use hive_sync::envelope::{ChangeHash, DocumentId, OutboxStore, Seal, Space};
 use jiff::Timestamp;
 
 use crate::fields::{KIND_TYPE, UPDATED_AT};
-use crate::ids::level_id;
+use crate::ids::{check_space, type_id};
+use crate::setters::setters;
 use crate::task::{TaskError, ms, write};
 use crate::{Currency, FieldKind, Key, SCHEMA_MAJOR, Status};
 
 const NAME_MAX: usize = 100;
-const KEY: &str = "key";
+pub(crate) const KEY: &str = "key";
 const NAME: &str = "name";
 const RULE: &str = "rule";
 const ORDER: &str = "order";
@@ -92,6 +94,7 @@ impl fmt::Display for CoreField {
 
 /// An entry of a choice field.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ChoiceOption {
     /// What people read.
     pub name: String,
@@ -101,8 +104,22 @@ pub struct ChoiceOption {
     pub removed: bool,
 }
 
+impl ChoiceOption {
+    /// An entry with a name.
+    #[must_use]
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
+    }
+
+    setters!(value order: i64, value removed: bool);
+}
+
 /// A field a type adds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FieldDef {
     /// What it holds. `None` only in a document that tightens the rule of a built-in field.
     pub kind: Option<FieldKind>,
@@ -132,10 +149,26 @@ impl FieldDef {
             ..Self::default()
         }
     }
+
+    setters!(
+        some rule: Rule,
+        value order: i64,
+        some currency: Currency,
+        some target: Key,
+        value removed: bool,
+    );
+
+    /// Add an entry of a choice field.
+    #[must_use]
+    pub fn option(mut self, key: Key, option: ChoiceOption) -> Self {
+        self.options.insert(key, option);
+        self
+    }
 }
 
 /// A stage of its own between open and done. Setting it sets the status it stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StageDef {
     /// What people read.
     pub name: String,
@@ -147,8 +180,24 @@ pub struct StageDef {
     pub removed: bool,
 }
 
+impl StageDef {
+    /// A stage that stands for a status.
+    #[must_use]
+    pub fn new(name: impl Into<String>, status: Status) -> Self {
+        Self {
+            name: name.into(),
+            order: 0,
+            status,
+            removed: false,
+        }
+    }
+
+    setters!(value order: i64, value removed: bool);
+}
+
 /// A task type.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TypeDef {
     /// Its key, as tasks name it.
     pub key: Key,
@@ -179,6 +228,36 @@ impl TypeDef {
             counts: BTreeSet::new(),
             removed: false,
         }
+    }
+
+    setters!(value removed: bool);
+
+    /// Add a rule for a field every task has.
+    #[must_use]
+    pub fn core(mut self, field: CoreField, rule: Rule) -> Self {
+        self.core.insert(field, rule);
+        self
+    }
+
+    /// Add a field.
+    #[must_use]
+    pub fn field(mut self, key: Key, field: FieldDef) -> Self {
+        self.fields.insert(key, field);
+        self
+    }
+
+    /// Add a stage.
+    #[must_use]
+    pub fn stage(mut self, key: Key, stage: StageDef) -> Self {
+        self.stages.insert(key, stage);
+        self
+    }
+
+    /// Let only this factor count, and the others named like this.
+    #[must_use]
+    pub fn counting(mut self, factor: Key) -> Self {
+        self.counts.insert(factor);
+        self
     }
 
     /// The built-in type for a task made from a mail.
@@ -328,6 +407,7 @@ pub enum TypeError {
 
 /// A type as its document has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TypeDoc {
     /// Id of the document.
     pub id: DocumentId,
@@ -339,13 +419,6 @@ pub struct TypeDoc {
     pub schema: i64,
     /// Fields this version does not know.
     pub extra: BTreeMap<String, Value>,
-}
-
-/// The id of the document of a type: from its key, so two devices that make the same type
-/// offline make the same document.
-#[must_use]
-pub fn type_id(space: &Space, key: &Key) -> DocumentId {
-    level_id(space, KIND_TYPE, key.as_str())
 }
 
 /// Read a type from its document.
@@ -432,12 +505,10 @@ fn read_part(def: &mut TypeDef, field: &str, value: &Value) -> Option<()> {
             }
         }
         ["stage", stage, part] => {
-            let stage = def.stages.entry(key(stage)?).or_insert_with(|| StageDef {
-                name: String::new(),
-                order: 0,
-                status: Status::Open,
-                removed: false,
-            });
+            let stage = def
+                .stages
+                .entry(key(stage)?)
+                .or_insert_with(|| StageDef::new("", Status::Open));
             match part {
                 NAME => stage.name = text()?,
                 ORDER => stage.order = value.as_int()?,
@@ -478,23 +549,32 @@ pub fn load_types<S: DocStore + OutboxStore, L: Seal>(
 }
 
 /// Make a type in a space, or change it: bring its document to `def`. `None` when nothing
-/// differs.
+/// differs. `id_key` is the key of the space.
 ///
-/// Fields, entries and stages `def` leaves out stay as they are. To take one away set
-/// `removed`; nothing is ever deleted, so the values tasks have stay readable. Without
-/// `removed` it is back.
+/// To change one, change what [`load_type`] read. Fields, entries and stages `def` leaves out
+/// stay as they are. To take one away set `removed`; nothing is ever deleted, so the values
+/// tasks have stay readable. Without `removed` it is back. Rules and counting factors `def`
+/// leaves out are taken back.
+///
+/// What a newer app wrote and this version cannot read ([`TypeDoc::extra`]) stays until `def`
+/// says something else in its place. Only what `def` changes is checked, so a type with a field
+/// of a kind of a newer app can still be renamed.
 ///
 /// # Errors
-/// [`TaskError::Type`], [`TaskError::ReadOnly`], sync errors.
+/// [`TaskError::Type`], [`TaskError::ReadOnly`], [`TaskError::WrongSpace`] with the key of
+/// another space, sync errors.
 pub fn save_type<S: DocStore + OutboxStore, L: Seal>(
     replica: &mut Replica<S, L>,
     space: &Space,
+    id_key: &IdKey,
     def: &TypeDef,
     at: Timestamp,
 ) -> Result<Option<ChangeHash>, TaskError> {
-    let id = type_id(space, &def.key);
+    let id = type_id(id_key, &def.key);
     let view = if replica.exists(id)? {
-        Some(replica.view(id)?)
+        let view = replica.view(id)?;
+        check_space(&view, space)?;
+        Some(view)
     } else {
         None
     };
@@ -502,17 +582,34 @@ pub fn save_type<S: DocStore + OutboxStore, L: Seal>(
     let standard = Types::standard();
     let built_in = standard.get(&def.key);
     check_type(def, current.as_ref().map(|c| &c.def), built_in)?;
+    let before: BTreeMap<String, Value> = current
+        .iter()
+        .flat_map(|c| parts(&c.def, built_in, at))
+        .collect();
+    // This version cannot read what is there, and `def` says nothing else.
+    let unread = |field: &str, value: &Value| {
+        current
+            .as_ref()
+            .is_some_and(|c| c.extra.contains_key(field))
+            && before.get(field) == Some(value)
+    };
+    let no_longer_counts = current
+        .iter()
+        .flat_map(|c| c.def.counts.difference(&def.counts))
+        .map(|factor| (counts_field(factor), Value::Bool(false)));
     // Only what differs from an empty field: two devices that make the same type offline then
     // have as little as possible to disagree on.
     let edits: Vec<Edit> = parts(def, built_in, at)
         .into_iter()
+        .chain(no_longer_counts)
         .filter_map(|(field, value)| {
             let stored = view.as_ref().and_then(|v| v.value(&field));
             let gone = field.ends_with(DELETED_AT);
             match (&stored, &value) {
                 (None, Value::Null) => None,
                 // Taken away already: the first time stays.
-                (Some(Value::Int(_)), Value::Int(_)) if gone => None,
+                (Some(old), Value::Int(_)) if gone && *old != Value::Null => None,
+                _ if unread(&field, &value) => None,
                 _ => Some(Edit::set(field, value)),
             }
         })
@@ -532,82 +629,125 @@ pub fn save_type<S: DocStore + OutboxStore, L: Seal>(
     )?))
 }
 
+/// Whether `def` may be saved over `current`. What is as before is not looked at: it may be from
+/// a newer app that knows more.
 fn check_type(
     def: &TypeDef,
     current: Option<&TypeDef>,
     built_in: Option<&TypeDef>,
 ) -> Result<(), TypeError> {
-    let name = |key: &Key, name: &str| {
-        if name.trim().is_empty() || check_line(name, NAME_MAX).is_err() {
-            Err(TypeError::Name(key.clone()))
-        } else {
-            Ok(())
-        }
-    };
-    let own = |key: &Key| {
-        if key.is_own() {
-            Ok(())
-        } else {
-            Err(TypeError::NotOwn(key.clone()))
-        }
-    };
+    let was_removed = current.is_some_and(|c| c.removed);
     match built_in {
         None => {
-            own(&def.key)?;
-            name(&def.key, &def.name)?;
+            check_own(&def.key)?;
+            check_name(&def.key, &def.name, current.map(|c| &c.name))?;
         }
-        Some(_) if def.removed => return Err(TypeError::BuiltIn(def.key.clone())),
+        Some(_) if def.removed && !was_removed => {
+            return Err(TypeError::BuiltIn(def.key.clone()));
+        }
         Some(built_in) => {
             for (field, rule) in &built_in.core {
-                if def.core.get(field).is_some_and(|r| r != rule) {
+                let new = def.core.get(field);
+                let before = current.and_then(|c| c.core.get(field));
+                if new.is_some_and(|r| r != rule) && new != before {
                     return Err(TypeError::RuleFixed(field.to_string()));
                 }
             }
         }
     }
     for (key, field) in &def.fields {
+        let before = current.and_then(|c| c.fields.get(key));
+        if before == Some(field) {
+            continue;
+        }
         if let Some(below) = built_in.and_then(|t| t.fields.get(key)) {
-            if field.removed {
-                return Err(TypeError::BuiltIn(key.clone()));
-            }
-            if field.kind.is_some() && field.kind != below.kind {
-                return Err(TypeError::KindFixed(key.clone()));
-            }
-            if below.rule.is_some() && field.rule.is_some() && field.rule != below.rule {
-                return Err(TypeError::RuleFixed(key.to_string()));
-            }
+            check_built_in_field(key, field, before, below)?;
             continue;
         }
         if built_in.is_some() {
-            own(key)?;
+            check_own(key)?;
         }
-        name(key, &field.name)?;
-        let kind = field
-            .kind
-            .as_ref()
-            .filter(|k| k.is_known())
-            .ok_or_else(|| TypeError::NoKind(key.clone()))?;
-        let before = current.and_then(|c| c.fields.get(key)?.kind.as_ref());
-        if before.is_some_and(|b| b != kind) {
-            return Err(TypeError::KindFixed(key.clone()));
-        }
-        if *kind != FieldKind::Choice && !field.options.is_empty() {
-            return Err(TypeError::NoChoice(key.clone()));
-        }
-        for (option, entry) in &field.options {
-            name(option, &entry.name)?;
-        }
+        check_field_def(key, field, before)?;
     }
     for (key, stage) in &def.stages {
-        if built_in.is_some() {
-            own(key)?;
+        let before = current.and_then(|c| c.stages.get(key));
+        if before == Some(stage) {
+            continue;
         }
-        name(key, &stage.name)?;
-        if !stage.status.is_known() {
+        if built_in.is_some() {
+            check_own(key)?;
+        }
+        check_name(key, &stage.name, before.map(|b| &b.name))?;
+        if !stage.status.is_known() && before.is_none_or(|b| b.status != stage.status) {
             return Err(TypeError::NoStatus(key.clone()));
         }
     }
     Ok(())
+}
+
+fn check_own(key: &Key) -> Result<(), TypeError> {
+    if key.is_own() {
+        Ok(())
+    } else {
+        Err(TypeError::NotOwn(key.clone()))
+    }
+}
+
+fn check_name(key: &Key, name: &String, before: Option<&String>) -> Result<(), TypeError> {
+    let fits = !name.trim().is_empty() && check_line(name, NAME_MAX).is_ok();
+    if fits || before == Some(name) {
+        Ok(())
+    } else {
+        Err(TypeError::Name(key.clone()))
+    }
+}
+
+/// A field of a built-in type: its rule can be tightened, the rest is as it is.
+fn check_built_in_field(
+    key: &Key,
+    field: &FieldDef,
+    before: Option<&FieldDef>,
+    below: &FieldDef,
+) -> Result<(), TypeError> {
+    if field.removed && before.is_none_or(|b| !b.removed) {
+        return Err(TypeError::BuiltIn(key.clone()));
+    }
+    let new_kind = field.kind.is_some() && before.is_none_or(|b| b.kind != field.kind);
+    if new_kind && field.kind != below.kind {
+        return Err(TypeError::KindFixed(key.clone()));
+    }
+    let new_rule = field.rule.is_some() && before.is_none_or(|b| b.rule != field.rule);
+    if new_rule && below.rule.is_some() && field.rule != below.rule {
+        return Err(TypeError::RuleFixed(key.to_string()));
+    }
+    Ok(())
+}
+
+fn check_field_def(
+    key: &Key,
+    field: &FieldDef,
+    before: Option<&FieldDef>,
+) -> Result<(), TypeError> {
+    check_name(key, &field.name, before.map(|b| &b.name))?;
+    let known = field.kind.as_ref().filter(|k| k.is_known());
+    match before.map(|b| &b.kind) {
+        Some(kind) if *kind == field.kind => {}
+        Some(Some(_)) => return Err(TypeError::KindFixed(key.clone())),
+        _ if known.is_some() => {}
+        _ => return Err(TypeError::NoKind(key.clone())),
+    }
+    if known.is_some_and(|k| *k != FieldKind::Choice) && !field.options.is_empty() {
+        return Err(TypeError::NoChoice(key.clone()));
+    }
+    for (option, entry) in &field.options {
+        let before = before.and_then(|b| b.options.get(option));
+        check_name(option, &entry.name, before.map(|b| &b.name))?;
+    }
+    Ok(())
+}
+
+fn counts_field(factor: &Key) -> String {
+    format!("counts/{factor}")
 }
 
 /// The stored fields of a definition, empty ones as null.
@@ -628,7 +768,7 @@ fn parts(def: &TypeDef, built_in: Option<&TypeDef>, at: Timestamp) -> Vec<(Strin
         out.push((format!("core/{core}"), text(rule)));
     }
     for factor in &def.counts {
-        out.push((format!("counts/{factor}"), Value::Bool(true)));
+        out.push((counts_field(factor), Value::Bool(true)));
     }
     for (key, field) in &def.fields {
         let path = format!("field/{key}");

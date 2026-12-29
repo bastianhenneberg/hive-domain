@@ -11,9 +11,10 @@ use hive_sync::envelope::{
     Space,
 };
 use hive_tasks::{
-    Due, HintField, ListPatch, NewList, NewTask, TaskError, TaskPatch, Types, apply_vtodo,
-    conflict_hints, create_list, create_task, delete_list, delete_task, from_vtodo, load_list,
-    load_task, move_task, restore_list, restore_task, to_vtodo, update_list, update_task,
+    Due, HintField, IdKey, ListPatch, NewList, NewTask, TaskError, TaskPatch, TaskRekey, Types,
+    apply_vtodo, conflict_hints, create_list, create_task, delete_list, delete_task, from_vtodo,
+    load_list, load_task, move_task, restore_list, restore_task, to_vtodo, update_list,
+    update_task,
 };
 use jiff::{Timestamp, civil::date};
 
@@ -63,25 +64,11 @@ impl Pair {
     fn new() -> Self {
         let mut desk = device(0xaa);
         for (n, name) in [(PRIVATE, "privat"), (WORK, "arbeit")] {
-            let list = NewList {
-                id: id(n),
-                space: space(),
-                name: name.into(),
-                sort_key: name.into(),
-            };
+            let list = NewList::new(id(n), space(), name, name);
             create_list(&mut desk, &list, at(1)).unwrap();
         }
-        let task = NewTask {
-            id: id(TASK),
-            space: space(),
-            list_id: id(PRIVATE),
-            sort_key: "a0".into(),
-            title: "Steuer".into(),
-            notes: "Belege sammeln.".into(),
-            due: None,
-            origin: None,
-            ..NewTask::new(id(0), Space::Local, id(0), "", "")
-        };
+        let task =
+            NewTask::new(id(TASK), space(), id(PRIVATE), "a0", "Steuer").notes("Belege sammeln.");
         create_task(&mut desk, &task, &Types::standard(), at(2)).unwrap();
         let mut pair = Self {
             desk,
@@ -156,14 +143,8 @@ fn patch() -> TaskPatch {
 #[test]
 fn case1_same_field() {
     let mut p = Pair::new();
-    let desk_title = TaskPatch {
-        title: Some("Steuer 2026 (Desktop)".into()),
-        ..patch()
-    };
-    let phone_title = TaskPatch {
-        title: Some("Steuererklärung (Handy)".into()),
-        ..patch()
-    };
+    let desk_title = patch().title("Steuer 2026 (Desktop)");
+    let phone_title = patch().title("Steuererklärung (Handy)");
     update_task(
         &mut p.desk,
         id(TASK),
@@ -203,10 +184,7 @@ fn case1_same_field() {
     update_task(
         &mut p.desk,
         id(TASK),
-        &TaskPatch {
-            title: Some(other.clone()),
-            ..patch()
-        },
+        &patch().title(other.clone()),
         &Types::standard(),
         at(12),
     )
@@ -220,11 +198,9 @@ fn case1_same_field() {
 fn case2_delete_vs_edit() {
     let mut p = Pair::new();
     delete_task(&mut p.desk, id(TASK), "bastian@desk", at(10)).unwrap();
-    let edit = TaskPatch {
-        title: Some("Steuer, dringend".into()),
-        notes: Some("Belege sammeln. Handy: Quittung vom Arzt.".into()),
-        ..patch()
-    };
+    let edit = patch()
+        .title("Steuer, dringend")
+        .notes("Belege sammeln. Handy: Quittung vom Arzt.");
     update_task(&mut p.phone, id(TASK), &edit, &Types::standard(), at(11)).unwrap();
     p.sync();
     let task = p.same_task();
@@ -247,10 +223,7 @@ fn case3_move_vs_rename() {
     update_task(
         &mut p.phone,
         id(TASK),
-        &TaskPatch {
-            title: Some("Steuer umbenannt".into()),
-            ..patch()
-        },
+        &patch().title("Steuer umbenannt"),
         &Types::standard(),
         at(11),
     )
@@ -275,10 +248,7 @@ fn case4_old_app_vs_new_app() {
     update_task(
         &mut p.desk,
         id(TASK),
-        &TaskPatch {
-            title: Some("von alter App".into()),
-            ..patch()
-        },
+        &patch().title("von alter App"),
         &Types::standard(),
         at(11),
     )
@@ -296,10 +266,7 @@ fn case5_notes_text() {
     update_task(
         &mut p.desk,
         id(TASK),
-        &TaskPatch {
-            notes: Some("Belege sammeln. Bis Freitag.".into()),
-            ..patch()
-        },
+        &patch().notes("Belege sammeln. Bis Freitag."),
         &Types::standard(),
         at(10),
     )
@@ -307,10 +274,7 @@ fn case5_notes_text() {
     update_task(
         &mut p.phone,
         id(TASK),
-        &TaskPatch {
-            notes: Some("Handy: Quittungen sammeln.".into()),
-            ..patch()
-        },
+        &patch().notes("Handy: Quittungen sammeln."),
         &Types::standard(),
         at(11),
     )
@@ -336,10 +300,7 @@ fn hint_for_due_conflict() {
     update_task(
         &mut p.desk,
         id(TASK),
-        &TaskPatch {
-            due: Some(Some(d1.clone())),
-            ..patch()
-        },
+        &patch().due(Some(d1.clone())),
         &Types::standard(),
         at(10),
     )
@@ -347,10 +308,7 @@ fn hint_for_due_conflict() {
     update_task(
         &mut p.phone,
         id(TASK),
-        &TaskPatch {
-            due: Some(Some(d2.clone())),
-            ..patch()
-        },
+        &patch().due(Some(d2.clone())),
         &Types::standard(),
         at(11),
     )
@@ -372,10 +330,7 @@ fn no_hint_for_done_conflict() {
     update_task(
         &mut p.desk,
         id(TASK),
-        &TaskPatch {
-            done: Some(true),
-            ..patch()
-        },
+        &patch().done(true),
         &Types::standard(),
         at(10),
     )
@@ -383,10 +338,7 @@ fn no_hint_for_done_conflict() {
     update_task(
         &mut p.phone,
         id(TASK),
-        &TaskPatch {
-            done: Some(true),
-            ..patch()
-        },
+        &patch().done(true),
         &Types::standard(),
         at(11),
     )
@@ -394,10 +346,7 @@ fn no_hint_for_done_conflict() {
     update_task(
         &mut p.phone,
         id(TASK),
-        &TaskPatch {
-            done: Some(false),
-            ..patch()
-        },
+        &patch().done(false),
         &Types::standard(),
         at(12),
     )
@@ -432,11 +381,7 @@ fn old_app_keeps_new_field() {
     update_task(
         &mut p.desk,
         id(TASK),
-        &TaskPatch {
-            title: Some("neu".into()),
-            done: Some(true),
-            ..patch()
-        },
+        &patch().title("neu").done(true),
         &Types::standard(),
         at(11),
     )
@@ -479,10 +424,7 @@ fn higher_schema_major_is_read_only() {
     let err = update_task(
         &mut desk,
         id(TASK),
-        &TaskPatch {
-            title: Some("x".into()),
-            ..patch()
-        },
+        &patch().title("x"),
         &Types::standard(),
         at(2),
     )
@@ -520,20 +462,12 @@ fn delete_is_tombstone_and_restorable() {
 fn vtodo_roundtrip_keeps_everything() {
     let mut desk = device(1);
     let long_title = "Steuererklärung 2026 für Bastian – Belege, Quittungen, Spenden und Fahrtkosten zusammentragen";
-    let task = NewTask {
-        id: id(TASK),
-        space: space(),
-        list_id: id(PRIVATE),
-        sort_key: "a0V".into(),
-        title: long_title.into(),
-        notes: "Zeile 1\nKomma, Semikolon; Backslash \\ Doppelpunkt: Ende".into(),
-        due: Some(Due::Zoned {
+    let task = NewTask::new(id(TASK), space(), id(PRIVATE), "a0V", long_title)
+        .notes("Zeile 1\nKomma, Semikolon; Backslash \\ Doppelpunkt: Ende")
+        .due(Due::Zoned {
             local: date(2026, 12, 24).at(9, 30, 0, 0),
             tzid: "Europe/Berlin".into(),
-        }),
-        origin: None,
-        ..NewTask::new(id(0), Space::Local, id(0), "", "")
-    };
+        });
     create_task(&mut desk, &task, &Types::standard(), at(1)).unwrap();
     let newer = [
         Edit::set("priority", Value::Int(2)),
@@ -618,11 +552,9 @@ fn vtodo_import_changes_only_differing_fields() {
     let mut p = Pair::new();
     let exported = to_vtodo(&load_task(&p.desk, id(TASK)).unwrap());
     // Meanwhile, on the device: newer notes and a due date.
-    let newer = TaskPatch {
-        notes: Some("neuere Notiz".into()),
-        due: Some(Some(Due::Date(date(2026, 12, 31)))),
-        ..patch()
-    };
+    let newer = patch()
+        .notes("neuere Notiz")
+        .due(Some(Due::Date(date(2026, 12, 31))));
     update_task(&mut p.desk, id(TASK), &newer, &Types::standard(), at(10)).unwrap();
     // The old export comes back from a calendar with only the title changed.
     let from_php = exported.replace("SUMMARY:Steuer\r\n", "SUMMARY:Steuer (aus PHP)\r\n");
@@ -666,17 +598,7 @@ fn due_date_and_datetime_with_tzid_roundtrip() {
         assert_eq!(due.to_string(), text);
         assert_eq!(text.parse::<Due>().unwrap(), *due);
         let n = u8::try_from(10 + i).unwrap();
-        let task = NewTask {
-            id: id(n),
-            space: space(),
-            list_id: id(PRIVATE),
-            sort_key: "a".into(),
-            title: "t".into(),
-            notes: String::new(),
-            due: Some(due.clone()),
-            origin: None,
-            ..NewTask::new(id(0), Space::Local, id(0), "", "")
-        };
+        let task = NewTask::new(id(n), space(), id(PRIVATE), "a", "t").due(due.clone());
         create_task(&mut desk, &task, &Types::standard(), at(1)).unwrap();
         let ical = to_vtodo(&load_task(&desk, id(n)).unwrap());
         assert_eq!(from_vtodo(&ical).unwrap().due.as_ref(), Some(due), "{ical}");
@@ -724,14 +646,8 @@ fn list_is_own_document_and_move_keeps_title() {
 #[test]
 fn a_list_is_renamed_and_reordered() {
     let mut p = Pair::new();
-    let rename = ListPatch {
-        name: Some("zuhause".into()),
-        ..ListPatch::default()
-    };
-    let reorder = ListPatch {
-        sort_key: Some("z9".into()),
-        ..ListPatch::default()
-    };
+    let rename = ListPatch::default().name("zuhause");
+    let reorder = ListPatch::default().sort_key("z9");
     // Two devices, two fields: both stay.
     update_list(&mut p.desk, id(PRIVATE), &rename, at(10)).unwrap();
     update_list(&mut p.phone, id(PRIVATE), &reorder, at(11)).unwrap();
@@ -784,10 +700,7 @@ fn a_list_comes_out_of_the_trash_and_its_tasks_stay_as_they_are() {
 #[test]
 fn only_a_list_of_this_version_is_changed_as_a_list() {
     let mut p = Pair::new();
-    let patch = ListPatch {
-        name: Some("x".into()),
-        ..ListPatch::default()
-    };
+    let patch = ListPatch::default().name("x");
     let before = p.same_task();
     for result in [
         update_list(&mut p.desk, id(TASK), &patch, at(10)),
@@ -826,23 +739,18 @@ fn fixture_dir() -> PathBuf {
 #[ignore = "writes the frozen fixtures; run only when adding a new sample"]
 fn write_fixtures() {
     let mut p = Pair::new();
-    let edit = TaskPatch {
-        notes: Some("Belege sammeln.\nÄ ö ü ß 🐝".into()),
-        due: Some(Some(Due::Zoned {
+    let edit = patch()
+        .notes("Belege sammeln.\nÄ ö ü ß 🐝")
+        .due(Some(Due::Zoned {
             local: date(2026, 12, 24).at(9, 0, 0, 0),
             tzid: "Europe/Berlin".into(),
-        })),
-        done: Some(true),
-        ..patch()
-    };
+        }))
+        .done(true);
     update_task(&mut p.desk, id(TASK), &edit, &Types::standard(), at(10)).unwrap();
     update_task(
         &mut p.phone,
         id(TASK),
-        &TaskPatch {
-            title: Some("Steuer (Handy)".into()),
-            ..patch()
-        },
+        &patch().title("Steuer (Handy)"),
         &Types::standard(),
         at(11),
     )
@@ -850,10 +758,7 @@ fn write_fixtures() {
     update_task(
         &mut p.desk,
         id(TASK),
-        &TaskPatch {
-            title: Some("Steuer (Desktop)".into()),
-            ..patch()
-        },
+        &patch().title("Steuer (Desktop)"),
         &Types::standard(),
         at(12),
     )
@@ -931,27 +836,17 @@ fn format_guard_list_fixture() {
 #[test]
 fn records_made_without_a_server_join_the_space() {
     let mut d = Replica::new(MemoryStore::new(), XorSeal).with_actor(Space::Local, Actor([1; 16]));
-    let list = NewList {
-        id: id(1),
-        space: Space::Local,
-        name: "privat".into(),
-        sort_key: "a".into(),
-    };
+    let list = NewList::new(id(1), Space::Local, "privat", "a");
     create_list(&mut d, &list, at(1)).unwrap();
-    let task = NewTask {
-        id: id(2),
-        space: Space::Local,
-        list_id: id(1),
-        sort_key: "a".into(),
-        title: "Milch".into(),
-        notes: String::new(),
-        due: None,
-        origin: None,
-        ..NewTask::new(id(0), Space::Local, id(0), "", "")
-    };
+    let task = NewTask::new(id(2), Space::Local, id(1), "a", "Milch");
     create_task(&mut d, &task, &Types::standard(), at(2)).unwrap();
     let adopted = d
-        .adopt_local(&space(), Actor([2; 16]), &[&hive_tasks::REKEY], at(3))
+        .adopt_local(
+            &space(),
+            Actor([2; 16]),
+            &[&TaskRekey::new(&IdKey([7; 32]))],
+            at(3),
+        )
         .unwrap();
     assert_eq!((adopted.documents, adopted.moved.len()), (2, 0));
     let task = load_task(&d, id(2)).unwrap();

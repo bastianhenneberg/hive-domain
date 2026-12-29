@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::setters::setters;
 use crate::types::PLAIN;
 use crate::weights::{Weight, Weights};
 use crate::{FieldValue, Key, Now, Status, Task, TypeDef, Types};
@@ -46,6 +47,7 @@ pub enum Shape {
 
 /// A factor somebody registers.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FactorDef {
     /// Its key, in weights and in the breakdown.
     pub key: Key,
@@ -54,6 +56,20 @@ pub struct FactorDef {
     /// The factor that does not count for a task that has a signal for this one, also when this
     /// one adds nothing yet: a deadline far away still takes the place of the due date.
     pub replaces: Option<Key>,
+}
+
+impl FactorDef {
+    /// A factor beside the others.
+    #[must_use]
+    pub fn new(key: Key, shape: Shape) -> Self {
+        Self {
+            key,
+            shape,
+            replaces: None,
+        }
+    }
+
+    setters!(some replaces: Key);
 }
 
 /// Why a factor cannot be registered.
@@ -109,11 +125,28 @@ impl Factors {
 
 /// What the caller knows of one task, by the key of the factor.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Signals {
     /// Factors that apply ([`Shape::Applies`], and `scheduled`).
     pub applies: BTreeSet<Key>,
     /// Days for the others: left ([`Shape::Near`]) or gone by ([`Shape::PerDay`]).
     pub days: BTreeMap<Key, i32>,
+}
+
+impl Signals {
+    /// This factor applies.
+    #[must_use]
+    pub fn applying(mut self, factor: Key) -> Self {
+        self.applies.insert(factor);
+        self
+    }
+
+    /// The days of this factor, left or gone by.
+    #[must_use]
+    pub fn with_days(mut self, factor: Key, days: i32) -> Self {
+        self.days.insert(factor, days);
+        self
+    }
 }
 
 /// The weights in force: a list of levels, lowest first. Lowest are the built-in ones.
@@ -172,6 +205,7 @@ impl Levels {
 
 /// One part of the sum.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Part {
     /// The factor: `priority`, `due` …, the key of a registered one, `field/<field>` or
     /// `value/<field>/<entry>`.
@@ -186,6 +220,7 @@ pub struct Part {
 
 /// How urgent a task is, and why.
 #[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
 pub struct Score {
     /// The sum, rounded to one digit.
     pub total: f64,
@@ -195,6 +230,7 @@ pub struct Score {
 
 /// Everything the urgency of a task depends on but the task and the moment.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct Urgency<'a> {
     /// The registered factors.
     pub factors: &'a Factors,
@@ -204,7 +240,17 @@ pub struct Urgency<'a> {
     pub types: &'a Types,
 }
 
-impl Urgency<'_> {
+impl<'a> Urgency<'a> {
+    /// From the registered factors, the weights and the types in force.
+    #[must_use]
+    pub fn new(factors: &'a Factors, levels: &'a Levels, types: &'a Types) -> Self {
+        Self {
+            factors,
+            levels,
+            types,
+        }
+    }
+
     /// How urgent a task is now. A finished one is not.
     #[must_use]
     pub fn score(&self, task: &Task, signals: &Signals, now: &Now<'_>) -> Score {

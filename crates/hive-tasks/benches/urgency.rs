@@ -47,11 +47,7 @@ fn rank(c: &mut Criterion) -> Result<(), AnyError> {
     let mut factors = Factors::default();
     for name in ["project", "comments", "blocking", "blocked", "next", "tags"] {
         let weight = Weight::from_thousandths(1000).ok_or("weight")?;
-        factors.register(FactorDef {
-            key: Key::new(name)?,
-            shape: Shape::Applies(weight),
-            replaces: None,
-        })?;
+        factors.register(FactorDef::new(Key::new(name)?, Shape::Applies(weight)))?;
     }
     let mut person = Weights::default();
     person.set("due/max", Weight::from_thousandths(9000).ok_or("weight")?)?;
@@ -59,11 +55,7 @@ fn rank(c: &mut Criterion) -> Result<(), AnyError> {
     let types = Types::standard();
     let zones: BTreeMap<String, TimeZone> = BTreeMap::new();
     let now = Now::new(at, TimeZone::UTC, &zones);
-    let urgency = Urgency {
-        factors: &factors,
-        levels: &levels,
-        types: &types,
-    };
+    let urgency = Urgency::new(&factors, &levels, &types);
     c.bench_function("rank 10000 tasks", |b| {
         b.iter(|| {
             let mut ranked: Vec<(f64, DocumentId)> = tasks

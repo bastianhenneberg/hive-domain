@@ -12,7 +12,7 @@ use hive_tasks::{
 use crate::ical::{content, full, import};
 use crate::settings::weight;
 use crate::types::{bill, euros};
-use crate::{Device, TASK, at, change, device, id, key, mail, task};
+use crate::{Device, KEY, TASK, at, change, device, id, key, mail, task};
 
 fn file(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -34,16 +34,15 @@ fn load(name: &str, doc: DocumentId) -> Device {
 #[ignore = "writes the frozen fixtures; run only when adding a new sample"]
 fn write_fixtures() {
     let (mut d, _) = full();
-    save_type(&mut d, &Space::Local, &bill(), at(4)).unwrap();
-    let settings = SettingsPatch {
-        urgency_enabled: Some(false),
-        weights: [("priority/high".to_owned(), Some(weight(6500)))].into(),
-    };
-    update_settings(&mut d, &Space::Local, &settings, at(5)).unwrap();
+    save_type(&mut d, &Space::Local, &KEY, &bill(), at(4)).unwrap();
+    let settings = SettingsPatch::default()
+        .urgency_enabled(false)
+        .weight("priority/high", Some(weight(6500)));
+    update_settings(&mut d, &Space::Local, &KEY, &settings, at(5)).unwrap();
     for (name, doc) in [
         ("task-0.9.0.bin", id(TASK)),
-        ("type-0.9.0.bin", type_id(&Space::Local, &key("x_bill"))),
-        ("settings-0.9.0.bin", settings_id(&Space::Local)),
+        ("type-0.9.0.bin", type_id(&KEY, &key("x_bill"))),
+        ("settings-0.9.0.bin", settings_id(&KEY)),
     ] {
         std::fs::write(file(name), d.snapshot(doc).unwrap()).unwrap();
     }
@@ -70,11 +69,11 @@ fn format_guard_0_9_0() {
     let t = task(&load("task-0.9.0.bin", id(TASK)));
     is_complete(&t);
     assert_eq!((t.status, t.done), (Status::Waiting, false));
-    let of_type = type_id(&Space::Local, &key("x_bill"));
+    let of_type = type_id(&KEY, &key("x_bill"));
     let doc = load_type(&load("type-0.9.0.bin", of_type), of_type).unwrap();
     assert_eq!((doc.def, doc.extra.len(), doc.schema), (bill(), 0, 1));
-    let d = load("settings-0.9.0.bin", settings_id(&Space::Local));
-    let settings = load_settings(&d, &Space::Local).unwrap();
+    let d = load("settings-0.9.0.bin", settings_id(&KEY));
+    let settings = load_settings(&d, &Space::Local, &KEY).unwrap();
     assert!(!settings.urgency_enabled);
     assert_eq!(settings.weights.get("priority/high"), Some(weight(6500)));
 }
@@ -92,10 +91,7 @@ fn v0_8_0_changes_a_task_and_loses_nothing() {
     // It ticked the task off, and that is what counts.
     assert_eq!((&t.status, t.completed_at), (&Status::Done, None));
     let types = Types::standard().with([&bill()]);
-    let again = TaskPatch {
-        done: Some(false),
-        ..TaskPatch::default()
-    };
+    let again = TaskPatch::default().done(false);
     assert!(change(&mut d, &again, &types, 900));
     assert_eq!(task(&d).status, Status::Open);
 }

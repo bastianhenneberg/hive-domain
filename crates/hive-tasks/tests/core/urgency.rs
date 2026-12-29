@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use hive_sync::envelope::Space;
 use hive_tasks::{
@@ -10,7 +10,7 @@ use jiff::tz::TimeZone;
 
 use crate::settings::weight;
 use crate::types::{bill, with_bill, with_value};
-use crate::{at, change, device, key, task, with_task};
+use crate::{KEY, at, change, device, key, task, with_task};
 
 /// 2027-01-15 08:00 UTC is `at(0)`.
 pub(crate) fn now(zones: &BTreeMap<String, TimeZone>, s: i64) -> Now<'_> {
@@ -20,11 +20,7 @@ pub(crate) fn now(zones: &BTreeMap<String, TimeZone>, s: i64) -> Now<'_> {
 fn score(task: &Task, levels: &Levels, types: &Types) -> Score {
     let zones = BTreeMap::new();
     let factors = Factors::default();
-    let urgency = Urgency {
-        factors: &factors,
-        levels,
-        types,
-    };
+    let urgency = Urgency::new(&factors, levels, types);
     urgency.score(task, &Signals::default(), &now(&zones, 10))
 }
 
@@ -153,10 +149,7 @@ fn a_field_counts_when_filled_and_once_more_for_its_entry() {
 #[test]
 fn a_stage_weighs_in_place_of_its_status() {
     let (mut d, types) = with_bill(1);
-    let sent = TaskPatch {
-        stage: Some(Some(key("sent"))),
-        ..TaskPatch::default()
-    };
+    let sent = TaskPatch::default().stage(Some(key("sent")));
     change(&mut d, &sent, &types, 4);
     let t = task(&d);
     assert_eq!(
@@ -176,25 +169,15 @@ fn a_type_can_name_the_only_factors_that_count() {
     def.counts.insert(key("next"));
     let types = Types::standard().with([&def]);
     let mut factors = Factors::default();
-    let next = FactorDef {
-        key: key("next"),
-        shape: Shape::Applies(weight(15_000)),
-        replaces: None,
-    };
+    let next = FactorDef::new(key("next"), Shape::Applies(weight(15_000)));
     factors.register(next).unwrap();
     let mut t = task(&with_task(1));
     t.type_key = Some(key("x_bill"));
     t.priority = Some(Priority::Urgent);
-    let signals = Signals {
-        applies: BTreeSet::from([key("next")]),
-        ..Signals::default()
-    };
+    let signals = Signals::default().applying(key("next"));
     let zones = BTreeMap::new();
-    let urgency = Urgency {
-        factors: &factors,
-        levels: &Levels::standard(&factors),
-        types: &types,
-    };
+    let levels = Levels::standard(&factors);
+    let urgency = Urgency::new(&factors, &levels, &types);
     let score = urgency.score(&t, &signals, &now(&zones, 10));
     assert_eq!(parts(&score), [("next", 15.0, "factor/next", "standard")]);
 }
@@ -203,38 +186,34 @@ fn a_type_can_name_the_only_factors_that_count() {
 fn a_registered_factor_has_a_shape_and_can_take_the_place_of_another() {
     let mut factors = Factors::default();
     for def in [
-        FactorDef {
-            key: key("deadline"),
-            shape: Shape::Near {
+        FactorDef::new(
+            key("deadline"),
+            Shape::Near {
                 max: weight(18_000),
                 window_days: 14,
             },
-            replaces: Some(key("due")),
-        },
-        FactorDef {
-            key: key("idle"),
-            shape: Shape::PerDay {
+        )
+        .replaces(key("due")),
+        FactorDef::new(
+            key("idle"),
+            Shape::PerDay {
                 per_day: weight(500),
                 max: weight(1200),
             },
-            replaces: None,
-        },
+        ),
     ] {
         factors.register(def).unwrap();
     }
     let mut t = task(&with_task(1));
     t.due = Some("2027-01-15".parse().unwrap());
     let zones = BTreeMap::new();
-    let urgency = Urgency {
-        factors: &factors,
-        levels: &Levels::standard(&factors),
-        types: &Types::standard(),
-    };
+    let (levels, types) = (Levels::standard(&factors), Types::standard());
+    let urgency = Urgency::new(&factors, &levels, &types);
     let total = |days: &[(&str, i32)]| {
-        let signals = Signals {
-            days: days.iter().map(|(k, d)| (key(k), *d)).collect(),
-            ..Signals::default()
-        };
+        let mut signals = Signals::default();
+        for (factor, days) in days {
+            signals = signals.with_days(key(factor), *days);
+        }
         urgency.score(&t, &signals, &now(&zones, 10)).total
     };
     for (days, expected) in [
@@ -252,10 +231,10 @@ fn a_registered_factor_has_a_shape_and_can_take_the_place_of_another() {
 
 #[test]
 fn a_factor_that_does_not_fit_is_not_registered() {
-    let def = |k: &str, replaces: Option<&str>| FactorDef {
-        key: key(k),
-        shape: Shape::Applies(weight(1000)),
-        replaces: replaces.map(key),
+    let def = |k: &str, replaces: Option<&str>| {
+        let mut def = FactorDef::new(key(k), Shape::Applies(weight(1000)));
+        def.replaces = replaces.map(key);
+        def
     };
     let mut factors = Factors::default();
     factors.register(def("tags", None)).unwrap();
@@ -269,13 +248,11 @@ fn a_factor_that_does_not_fit_is_not_registered() {
         factors.register(def("next", Some("moon"))),
         Err(FactorError::NothingToReplace(key("moon")))
     );
-    let window = FactorDef {
-        shape: Shape::Near {
-            max: weight(1000),
-            window_days: 0,
-        },
-        ..def("next", None)
+    let shape = Shape::Near {
+        max: weight(1000),
+        window_days: 0,
     };
+    let window = FactorDef::new(key("next"), shape);
     assert_eq!(
         factors.register(window),
         Err(FactorError::Window(key("next")))
@@ -286,12 +263,9 @@ fn a_factor_that_does_not_fit_is_not_registered() {
 #[test]
 fn a_weight_from_the_settings_document_counts() {
     let mut d = device(1);
-    let patch = SettingsPatch {
-        weights: BTreeMap::from([("priority/high".to_owned(), Some(weight(9000)))]),
-        ..SettingsPatch::default()
-    };
-    update_settings(&mut d, &Space::Local, &patch, at(1)).unwrap();
-    let settings = load_settings(&d, &Space::Local).unwrap();
+    let patch = SettingsPatch::default().weight("priority/high", Some(weight(9000)));
+    update_settings(&mut d, &Space::Local, &KEY, &patch, at(1)).unwrap();
+    let settings = load_settings(&d, &Space::Local, &KEY).unwrap();
     let mut t = task(&with_task(1));
     t.priority = Some(Priority::High);
     let levels = standard().with(key("person"), settings.weights);

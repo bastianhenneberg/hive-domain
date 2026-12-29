@@ -12,6 +12,7 @@ use crate::fields::{
     KIND_TASK, LIST_ID, NOTES, ORIGIN, PARENT_ID, PRIORITY, RRULE, SCHEDULED, SORT_KEY,
     STAGE_PREFIX, STATUS, TASK_FIELDS, TITLE, TYPE, UNTIL, UPDATED_AT, WAIT_UNTIL,
 };
+use crate::setters::setters;
 use crate::standard::{STANDARDS, is_rule, value_or_line};
 use crate::types::PLAIN;
 use crate::{
@@ -29,6 +30,10 @@ pub enum TaskError {
     /// The document is not of the expected kind.
     #[error("document {0} is not a {1}")]
     WrongKind(DocumentId, &'static str),
+    /// The document with the derived id is one of another space: the id key was not that of the
+    /// space asked for.
+    #[error("document {0} belongs to the space {1}")]
+    WrongSpace(DocumentId, Space),
     /// The document has a newer schema major than this version; it can only be shown.
     #[error("document {0} needs a newer app (schema {1})")]
     ReadOnly(DocumentId, i64),
@@ -61,6 +66,7 @@ impl From<hive_record::WriteError> for TaskError {
 
 /// A task as read from its document.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Task {
     /// Id (= iCalendar `UID`).
     pub id: DocumentId,
@@ -156,9 +162,9 @@ impl Task {
     }
 }
 
-/// Data for a new task. Make it with [`NewTask::new`] and set what else is known, so that a
-/// field a later version adds changes nothing for you.
+/// Data for a new task.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NewTask {
     /// Id, created by the caller (`DocumentId::new`).
     pub id: DocumentId,
@@ -230,6 +236,28 @@ impl NewTask {
         }
     }
 
+    setters!(
+        text notes,
+        some due: Due,
+        some origin: Origin,
+        value status: Status,
+        some priority: Priority,
+        some parent_id: DocumentId,
+        some type_key: Key,
+        some stage: Key,
+        some wait_until: Due,
+        some scheduled: Due,
+        some until: Due,
+        some_text rrule,
+    );
+
+    /// Fill in one field of its type.
+    #[must_use]
+    pub fn field(mut self, key: Key, value: FieldValue) -> Self {
+        self.data.insert(key, value);
+        self
+    }
+
     /// The task before anything of it is set, and the change that sets it.
     fn split(&self, at: Timestamp) -> (Task, TaskPatch) {
         let empty = Task {
@@ -293,6 +321,7 @@ impl NewTask {
 
 /// Changes to a task; `None` leaves a field alone, `Some(None)` empties it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TaskPatch {
     /// New title.
     pub title: Option<String>,
@@ -332,6 +361,32 @@ pub struct TaskPatch {
 }
 
 impl TaskPatch {
+    setters!(
+        some_text title,
+        some_text notes,
+        some due: Option<Due>,
+        some origin: Option<Origin>,
+        some done: bool,
+        some status: Status,
+        some priority: Option<Priority>,
+        some parent_id: Option<DocumentId>,
+        some type_key: Option<Key>,
+        some stage: Option<Key>,
+        some wait_until: Option<Due>,
+        some scheduled: Option<Due>,
+        some until: Option<Due>,
+        some rrule: Option<String>,
+        some list_id: DocumentId,
+        some_text sort_key,
+    );
+
+    /// Set one field of its (new) type; `None` clears it.
+    #[must_use]
+    pub fn field(mut self, key: Key, value: Option<FieldValue>) -> Self {
+        self.data.insert(key, value);
+        self
+    }
+
     /// The task after the change. Refuses what makes no sense whatever the type says.
     fn apply(&self, task: &Task, types: &Types, at: Timestamp) -> Result<Task, TaskError> {
         fn put<T: Clone>(to: &mut T, new: Option<&T>) {
@@ -363,7 +418,11 @@ impl TaskPatch {
             put(to, new.as_ref());
         }
         after.list_id = self.list_id.or(after.list_id);
-        if let Some(Some(priority)) = self.priority.as_ref().filter(|_| !after.priority_known()) {
+        // Sent back as it was read, it changes nothing.
+        if let Some(Some(priority)) = &self.priority
+            && !priority.is_known()
+            && after.priority != task.priority
+        {
             return Err(Refusal::UnknownKey(priority.as_str().to_owned()).into());
         }
         if matches!(&self.rrule, Some(Some(rule)) if !is_rule(rule)) {
@@ -451,14 +510,9 @@ impl TaskPatch {
     }
 }
 
-impl Task {
-    fn priority_known(&self) -> bool {
-        self.priority.as_ref().is_none_or(Priority::is_known)
-    }
-}
-
 /// Which field a conflict hint is about (only these two get one, decision F3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HintField {
     /// Title.
     Title,
@@ -468,6 +522,7 @@ pub enum HintField {
 
 /// "Changed on two devices": the shown value and the other version(s) to adopt.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ConflictHint {
     /// The field.
     pub field: HintField,

@@ -30,14 +30,14 @@ fn noon() -> Timestamp {
 /// Everything the engine knows besides the task, registered as an app would do it.
 fn factors() -> Factors {
     let mut factors = Factors::default();
-    let deadline = FactorDef {
-        key: key("deadline"),
-        shape: Shape::Near {
+    let deadline = FactorDef::new(
+        key("deadline"),
+        Shape::Near {
             max: weight(18_000),
             window_days: 14,
         },
-        replaces: Some(key("due")),
-    };
+    )
+    .replaces(key("due"));
     factors.register(deadline).unwrap();
     for (name, thousandths) in [
         ("project", 1000),
@@ -48,11 +48,7 @@ fn factors() -> Factors {
         ("next", 15_000),
         ("tags", 1000),
     ] {
-        let def = FactorDef {
-            key: key(name),
-            shape: Shape::Applies(weight(thousandths)),
-            replaces: None,
-        };
+        let def = FactorDef::new(key(name), Shape::Applies(weight(thousandths)));
         factors.register(def).unwrap();
     }
     factors
@@ -66,12 +62,7 @@ fn types() -> Types {
         ("testing", Status::InProgress),
         ("backlog", Status::Open),
     ] {
-        let stage = StageDef {
-            name: name.into(),
-            order: 0,
-            status,
-            removed: false,
-        };
+        let stage = StageDef::new(name, status);
         work.stages.insert(key(name), stage);
     }
     let mut routine = TypeDef::new(key("x_routine"), "Routine");
@@ -164,11 +155,7 @@ fn differences(cases: &[Case], levels: &Levels) -> usize {
     let zones = BTreeMap::new();
     let now = Now::new(noon(), TimeZone::UTC, &zones);
     let (factors, types) = (factors(), types());
-    let urgency = Urgency {
-        factors: &factors,
-        levels,
-        types: &types,
-    };
+    let urgency = Urgency::new(&factors, levels, &types);
     let differs = |case: &&Case| {
         let score = urgency.score(&case.task, &case.signals, &now);
         let parts: Vec<(String, f64)> = score
