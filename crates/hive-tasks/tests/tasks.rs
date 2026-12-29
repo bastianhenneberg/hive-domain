@@ -11,9 +11,9 @@ use hive_sync::envelope::{
     Space,
 };
 use hive_tasks::{
-    Due, HintField, NewList, NewTask, TaskPatch, apply_vtodo, conflict_hints, create_list,
-    create_task, delete_task, from_vtodo, load_list, load_task, move_task, restore_task, to_vtodo,
-    update_task,
+    Due, HintField, ListPatch, NewList, NewTask, TaskError, TaskPatch, apply_vtodo, conflict_hints,
+    create_list, create_task, delete_list, delete_task, from_vtodo, load_list, load_task,
+    move_task, restore_list, restore_task, to_vtodo, update_list, update_task,
 };
 use jiff::{Timestamp, civil::date};
 
@@ -690,6 +690,99 @@ fn list_is_own_document_and_move_keeps_title() {
         load_list(&p.phone, id(TASK)).is_err(),
         "a task is not a list"
     );
+}
+
+#[test]
+fn a_list_is_renamed_and_reordered() {
+    let mut p = Pair::new();
+    let rename = ListPatch {
+        name: Some("zuhause".into()),
+        ..ListPatch::default()
+    };
+    let reorder = ListPatch {
+        sort_key: Some("z9".into()),
+        ..ListPatch::default()
+    };
+    // Two devices, two fields: both stay.
+    update_list(&mut p.desk, id(PRIVATE), &rename, at(10)).unwrap();
+    update_list(&mut p.phone, id(PRIVATE), &reorder, at(11)).unwrap();
+    p.sync();
+    for device in [&p.desk, &p.phone] {
+        let list = load_list(device, id(PRIVATE)).unwrap();
+        assert_eq!(
+            (list.name.as_str(), list.sort_key.as_str()),
+            ("zuhause", "z9")
+        );
+    }
+    for unchanged in [rename, ListPatch::default()] {
+        assert_eq!(
+            update_list(&mut p.desk, id(PRIVATE), &unchanged, at(12)).unwrap(),
+            None
+        );
+    }
+}
+
+#[test]
+fn a_list_comes_out_of_the_trash_and_its_tasks_stay_as_they_are() {
+    let mut p = Pair::new();
+    let untouched = p.same_task();
+    delete_list(&mut p.desk, id(PRIVATE), "desk", at(10)).unwrap();
+    p.sync();
+    let list = load_list(&p.phone, id(PRIVATE)).unwrap();
+    assert_eq!(
+        (list.deleted_at, list.deleted_by.as_deref()),
+        (Some(at(10)), Some("desk"))
+    );
+    restore_list(&mut p.phone, id(PRIVATE), at(11))
+        .unwrap()
+        .unwrap();
+    p.sync();
+    let list = load_list(&p.desk, id(PRIVATE)).unwrap();
+    assert_eq!((list.deleted_at, list.deleted_by), (None, None));
+    assert_eq!(p.same_task(), untouched);
+    // A task deleted on its own does not come back with its list.
+    delete_task(&mut p.desk, id(TASK), "desk", at(12)).unwrap();
+    delete_list(&mut p.desk, id(PRIVATE), "desk", at(13)).unwrap();
+    restore_list(&mut p.desk, id(PRIVATE), at(14)).unwrap();
+    assert!(load_task(&p.desk, id(TASK)).unwrap().is_deleted());
+    assert_eq!(
+        restore_list(&mut p.desk, id(PRIVATE), at(15)).unwrap(),
+        None,
+        "not in the trash"
+    );
+}
+
+#[test]
+fn only_a_list_of_this_version_is_changed_as_a_list() {
+    let mut p = Pair::new();
+    let patch = ListPatch {
+        name: Some("x".into()),
+        ..ListPatch::default()
+    };
+    let before = p.same_task();
+    for result in [
+        update_list(&mut p.desk, id(TASK), &patch, at(10)),
+        restore_list(&mut p.desk, id(TASK), at(11)),
+    ] {
+        assert!(matches!(result, Err(TaskError::WrongKind(_, "list"))));
+    }
+    assert_eq!(p.same_task(), before);
+    let edits = [
+        Edit::set("name", Value::Str("aus der Zukunft".into())),
+        Edit::set("deleted_at", Value::Int(1)),
+    ];
+    p.desk
+        .create(&space(), "list", 2, id(9), &edits, at(12))
+        .unwrap();
+    for result in [
+        update_list(&mut p.desk, id(9), &patch, at(13)),
+        restore_list(&mut p.desk, id(9), at(14)),
+    ] {
+        assert!(matches!(result, Err(TaskError::ReadOnly(_, 2))));
+    }
+    let list = load_list(&p.desk, id(9)).unwrap();
+    assert_eq!(list.name, "aus der Zukunft");
+    assert!(list.deleted_at.is_some());
 }
 
 // ---- format guard ------------------------------------------------------------------------

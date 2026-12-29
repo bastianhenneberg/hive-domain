@@ -40,6 +40,15 @@ pub struct NewList {
     pub sort_key: String,
 }
 
+/// Changes to a list; `None` leaves a field alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListPatch {
+    /// New name.
+    pub name: Option<String>,
+    /// New position among lists.
+    pub sort_key: Option<String>,
+}
+
 /// Create a list.
 ///
 /// # Errors
@@ -91,6 +100,27 @@ pub(crate) fn read_list(view: &DocView) -> Result<TaskList, TaskError> {
     })
 }
 
+/// Rename or reorder a list. `None` when nothing differs.
+///
+/// # Errors
+/// [`TaskError::WrongKind`], [`TaskError::ReadOnly`], sync errors.
+pub fn update_list<S: DocStore + OutboxStore, L: Seal>(
+    replica: &mut Replica<S, L>,
+    id: DocumentId,
+    patch: &ListPatch,
+    at: Timestamp,
+) -> Result<Option<ChangeHash>, TaskError> {
+    load_list(replica, id)?;
+    let mut edits = Vec::new();
+    if let Some(n) = &patch.name {
+        edits.push(Edit::set(NAME, Value::Str(n.clone())));
+    }
+    if let Some(k) = &patch.sort_key {
+        edits.push(Edit::set(SORT_KEY, Value::Str(k.clone())));
+    }
+    write(replica, id, edits, at)
+}
+
 /// Move a list to the trash (sets `deleted_at`; its tasks are untouched).
 ///
 /// # Errors
@@ -105,6 +135,24 @@ pub fn delete_list<S: DocStore + OutboxStore, L: Seal>(
     let edits = vec![
         Edit::set(DELETED_AT, ms(at)),
         Edit::set(DELETED_BY, Value::Str(by.to_owned())),
+    ];
+    write(replica, id, edits, at)
+}
+
+/// Take a list out of the trash. `None` when it is not in it. Its tasks are untouched, as in
+/// [`delete_list`]: one that was deleted on its own stays in the trash.
+///
+/// # Errors
+/// As [`update_list`].
+pub fn restore_list<S: DocStore + OutboxStore, L: Seal>(
+    replica: &mut Replica<S, L>,
+    id: DocumentId,
+    at: Timestamp,
+) -> Result<Option<ChangeHash>, TaskError> {
+    load_list(replica, id)?;
+    let edits = vec![
+        Edit::set(DELETED_AT, Value::Null),
+        Edit::set(DELETED_BY, Value::Null),
     ];
     write(replica, id, edits, at)
 }
