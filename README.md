@@ -1,8 +1,16 @@
 # hive-domain
 
-Pure Rust domain cores for Hive Mind and RustyMail: `hive-sync`, `hive-tasks`, later
-`hive-calendar`, `hive-contacts`, `hive-vault`. No I/O, no web, no UI, no framework.
+Pure Rust domain cores for Hive Mind and RustyMail. No I/O, no web, no UI, no framework.
 RustyMail embeds them locally (SQLite); Hive Mind Personal/Teams wrap them in Laravel Rust (Postgres).
+
+| Crate | What it holds |
+|---|---|
+| `hive-sync` | One Automerge document per record, the envelope, sync over a server that only stores and relays |
+| `hive-record` | What every record module shares: guarded writes, derived ids, iCalendar lines |
+| `hive-time` | Dates and times with and without a zone |
+| `hive-tasks` | Tasks and lists: status, priority, subtasks, own types as data, urgency; VTODO |
+| `hive-calendar` | Events and calendars with recurrence; iCalendar |
+| `hive-contacts` | A directory of people that builds itself from mail and the phone's address book; vCard |
 
 Design: sync protocol draft (Automerge per record, server stores and relays changes only).
 
