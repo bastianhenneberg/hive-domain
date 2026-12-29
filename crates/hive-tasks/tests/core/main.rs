@@ -4,8 +4,10 @@
 #![expect(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
 mod dates;
+mod depends;
 mod devices;
 mod ical;
+mod next;
 mod parity;
 mod settings;
 mod spaces;

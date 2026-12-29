@@ -255,3 +255,42 @@ fn types_and_settings_join_the_space() {
     let new = NewTask::new(id(9), personal, id(1), "b", "There");
     create_task(&mut d, &new, &Types::standard().with(&types), at(5)).unwrap();
 }
+
+#[test]
+fn tasks_to_wait_for_named_on_both_devices_all_stay() {
+    let types = Types::standard();
+    for (a, b) in ROLES {
+        let (mut x, mut y) = pair(a, b);
+        let on = |n, waits| TaskPatch::default().depends_on(id(n), waits);
+        change(&mut x, &on(3, true), &types, 3);
+        meet(&mut x, &mut y, id(TASK));
+        change(&mut x, &on(4, true), &types, 5);
+        change(&mut y, &on(5, true).depends_on(id(3), false), &types, 6);
+        meet(&mut x, &mut y, id(TASK));
+        for d in [&x, &y] {
+            assert_eq!(task(d).depends_on, BTreeSet::from([id(4), id(5)]));
+        }
+    }
+}
+
+#[test]
+fn put_next_here_and_taken_back_there_is_the_same_on_both() {
+    let types = Types::standard();
+    let next = |next| TaskPatch::default().next(next);
+    for (a, b) in ROLES {
+        let (mut x, mut y) = pair(a, b);
+        change(&mut x, &next(true), &types, 3);
+        meet(&mut x, &mut y, id(TASK));
+        change(&mut x, &next(false), &types, 5);
+        change(&mut x, &next(true), &types, 6);
+        change(&mut y, &next(false), &types, 7);
+        meet(&mut x, &mut y, id(TASK));
+        let shown = task(&x).next;
+        assert_eq!(task(&y).next, shown);
+        // Saying it again settles it.
+        assert!(change(&mut x, &next(shown), &types, 8));
+        assert!(!change(&mut x, &next(shown), &types, 9));
+        meet(&mut x, &mut y, id(TASK));
+        assert_eq!(task(&y).next, shown);
+    }
+}

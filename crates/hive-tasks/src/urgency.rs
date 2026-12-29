@@ -2,15 +2,15 @@
 //!
 //! Computed, never stored: age and the way to a due date change without anyone writing. The
 //! parts are data ([`FactorDef`]). Built in is only what a task itself knows; whoever knows more
-//! (projects, dependencies, tags) registers its factor and says for each task what is the case
-//! ([`Signals`]).
+//! (projects, comments) registers its factor and says for each task what is the case
+//! ([`Signals`]). [`Factors::standard`] has those this package brings along.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::setters::setters;
 use crate::types::PLAIN;
 use crate::weights::{Weight, Weights};
-use crate::{FieldValue, Key, Now, Status, Task, TypeDef, Types};
+use crate::{FieldValue, Hold, Key, Now, Status, Task, TypeDef, Types};
 
 const PRIORITY: &str = "priority";
 const STATUS: &str = "status";
@@ -19,6 +19,10 @@ const DUE: &str = "due";
 /// The day to work on it has come. A caller that plans in another way (time blocks) sends the
 /// signal of the same name; both together count once.
 const SCHEDULED: &str = "scheduled";
+/// The task says it itself. A signal of the same name counts with it, once.
+const NEXT: &str = "next";
+const BLOCKING: &str = "blocking";
+const BLOCKED: &str = "blocked";
 /// Hidden until a day. Not on top of the status "waiting", which says the same.
 const HIDDEN: &str = "hidden";
 const BUILT_IN: [&str; 6] = [PRIORITY, STATUS, AGE, DUE, SCHEDULED, HIDDEN];
@@ -70,6 +74,38 @@ impl FactorDef {
     }
 
     setters!(some replaces: Key);
+
+    /// `next`: the task is to be done next. Known from the task itself.
+    #[must_use]
+    pub fn next() -> Self {
+        Self::ours(NEXT, 15_000)
+    }
+
+    /// `blocking`: it holds up another task. [`Signals::held`] says so.
+    #[must_use]
+    pub fn blocking() -> Self {
+        Self::ours(BLOCKING, 8000)
+    }
+
+    /// `blocked`: another task holds it up. [`Signals::held`] says so.
+    #[must_use]
+    pub fn blocked() -> Self {
+        Self::ours(BLOCKED, -5000)
+    }
+
+    fn ours(key: &'static str, thousandths: i32) -> Self {
+        let weight = Weight::fixed(thousandths);
+        Self::new(Key::fixed(key), Shape::Applies(weight))
+    }
+
+    /// Whether the task or the caller says something about it.
+    fn is_said(&self, task: &Task, signals: &Signals) -> bool {
+        self.applies(task, signals) || signals.days.contains_key(&self.key)
+    }
+
+    fn applies(&self, task: &Task, signals: &Signals) -> bool {
+        signals.applies.contains(&self.key) || (task.next && self.key.as_str() == NEXT)
+    }
 }
 
 /// Why a factor cannot be registered.
@@ -87,13 +123,26 @@ pub enum FactorError {
     Window(Key),
 }
 
-/// The registered factors. They are added up after the built-in ones in this order; one that
-/// replaces a built-in one in its place. The order shows in the breakdown, and it can move the
-/// rounded sum by a tenth, because doubles are added.
+/// The registered factors: none by default, [`Factors::standard`] has those of this package.
+///
+/// They are added up after the built-in ones in this order; one that replaces a built-in one in
+/// its place. The order shows in the breakdown, and it can move the rounded sum by a tenth,
+/// because doubles are added.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Factors(Vec<FactorDef>);
 
 impl Factors {
+    /// The factors this package has the data for: `blocking`, `blocked` and `next`. Whoever needs
+    /// them in another place among its own starts with none and registers each.
+    #[must_use]
+    pub fn standard() -> Self {
+        Self(vec![
+            FactorDef::blocking(),
+            FactorDef::blocked(),
+            FactorDef::next(),
+        ])
+    }
+
     /// Register a factor.
     ///
     /// # Errors
@@ -134,6 +183,17 @@ pub struct Signals {
 }
 
 impl Signals {
+    /// What [`holds`](crate::holds) found for the task: `blocked`, `blocking`, both or neither.
+    #[must_use]
+    pub fn held(mut self, hold: Hold) -> Self {
+        for (key, holds) in [(BLOCKED, hold.blocked), (BLOCKING, hold.blocking)] {
+            if holds {
+                self.applies.insert(Key::fixed(key));
+            }
+        }
+        self
+    }
+
     /// This factor applies.
     #[must_use]
     pub fn applying(mut self, factor: Key) -> Self {
@@ -260,7 +320,7 @@ impl<'a> Urgency<'a> {
         let replaced = self
             .factors
             .iter()
-            .filter(|f| signals.applies.contains(&f.key) || signals.days.contains_key(&f.key))
+            .filter(|f| f.is_said(task, signals))
             .filter_map(|f| f.replaces.as_ref())
             .collect();
         let mut sum = Sum {
@@ -276,13 +336,13 @@ impl<'a> Urgency<'a> {
         };
         for built_in in BUILT_IN {
             for factor in self.factors.iter().filter(|f| takes_place_of(f, built_in)) {
-                sum.registered(factor, signals);
+                sum.registered(factor, task, signals);
             }
             sum.built_in(built_in, task, signals, now, self.types);
         }
         for factor in self.factors.iter() {
             if !BUILT_IN.iter().any(|b| takes_place_of(&factor, b)) {
-                sum.registered(factor, signals);
+                sum.registered(factor, task, signals);
             }
         }
         sum.fields(task);
@@ -414,13 +474,13 @@ impl<'a> Sum<'a> {
         }
     }
 
-    fn registered(&mut self, factor: &FactorDef, signals: &Signals) {
+    fn registered(&mut self, factor: &FactorDef, task: &Task, signals: &Signals) {
         let key = factor.key.as_str();
         let base = format!("factor/{key}");
         let days = signals.days.get(&factor.key).copied();
         match factor.shape {
             Shape::Applies(_) => {
-                if signals.applies.contains(&factor.key) {
+                if factor.applies(task, signals) {
                     self.add(key, &base, |w| w);
                 }
             }

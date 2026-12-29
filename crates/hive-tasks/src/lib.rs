@@ -11,7 +11,8 @@
 //! change makes worse ([`Problem`]).
 //!
 //! [`Urgency`] ranks tasks, [`marks`] says what is true of one now, [`shown_parents`] puts
-//! subtasks under their tasks. All three are computed, never stored.
+//! subtasks under their tasks, [`holds`] says which tasks hold up others. All of it is computed,
+//! never stored.
 //!
 //! No I/O, no clock: time comes as an argument ([`Now`]).
 //!
@@ -19,6 +20,7 @@
 
 mod check;
 mod fields;
+mod holds;
 mod ids;
 mod key;
 mod list;
@@ -44,6 +46,7 @@ pub use hive_record::id::IdKey;
 /// When a task is due: the shared iCalendar time value of `hive-time`, under its task name.
 pub use hive_time::TimeValue as Due;
 pub use hive_time::TimeZones;
+pub use holds::{Hold, Waits, holds};
 pub use ids::{TaskRekey, settings_id, type_id};
 pub use key::{InvalidKey, Key};
 pub use list::{

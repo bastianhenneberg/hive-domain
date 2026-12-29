@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use hive_sync::envelope::Space;
 use hive_tasks::{
-    FactorDef, FactorError, Factors, FieldValue, Levels, Now, Priority, Score, SettingsPatch,
+    FactorDef, FactorError, Factors, FieldValue, Hold, Levels, Now, Priority, Score, SettingsPatch,
     Shape, Signals, Status, Task, TaskPatch, Types, Urgency, Weights, load_settings,
     update_settings,
 };
@@ -271,4 +271,84 @@ fn a_weight_from_the_settings_document_counts() {
     let levels = standard().with(key("person"), settings.weights);
     let found = score(&t, &levels, &Types::standard()).total;
     assert_eq!(found.to_bits(), 9.0_f64.to_bits());
+}
+
+/// The hold of a task that waits for another one and holds up a third.
+fn both() -> Hold {
+    Hold::default().blocked(true).blocking(true)
+}
+
+#[test]
+fn next_and_dependencies_are_in_the_breakdown() {
+    let mut t = task(&with_task(1));
+    t.next = true;
+    let zones = BTreeMap::new();
+    let (factors, types) = (Factors::standard(), Types::standard());
+    let levels = Levels::standard(&factors);
+    let urgency = Urgency::new(&factors, &levels, &types);
+    let score = |t: &Task, hold| {
+        let signals = Signals::default().held(hold);
+        urgency.score(t, &signals, &now(&zones, 10))
+    };
+    let all = [
+        ("blocking", 8.0, "factor/blocking", "standard"),
+        ("blocked", -5.0, "factor/blocked", "standard"),
+        ("next", 15.0, "factor/next", "standard"),
+    ];
+    let found = score(&t, both());
+    assert_eq!(parts(&found), all);
+    assert_eq!(found.total.to_bits(), 18.0_f64.to_bits());
+    t.next = false;
+    for (blocked, blocking) in [(true, false), (false, true), (false, false)] {
+        let hold = Hold::default().blocked(blocked).blocking(blocking);
+        let expected = all.iter().filter(|(factor, ..)| match *factor {
+            "blocked" => blocked,
+            "blocking" => blocking,
+            _ => false,
+        });
+        assert_eq!(
+            parts(&score(&t, hold)),
+            expected.copied().collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn next_and_dependencies_weigh_what_each_level_and_type_says() {
+    let zones = BTreeMap::new();
+    let types = Types::standard().with([&bill()]);
+    let factors = Factors::standard();
+    for (factor, standard) in [("next", 15.0), ("blocking", 8.0), ("blocked", -5.0)] {
+        let general = format!("factor/{factor}");
+        let of_bills = format!("type/x_bill/factor/{factor}");
+        let mut d = device(1);
+        let patch = SettingsPatch::default()
+            .weight(general.as_str(), Some(weight(2500)))
+            .weight(of_bills.as_str(), Some(weight(-500)));
+        update_settings(&mut d, &Space::Local, &KEY, &patch, at(1)).unwrap();
+        let person = load_settings(&d, &Space::Local, &KEY).unwrap().weights;
+        let between = weights(&[(general.as_str(), 1000)]);
+        let mut plain = task(&with_task(1));
+        plain.next = true;
+        let mut a_bill = plain.clone();
+        a_bill.type_key = Some(key("x_bill"));
+        let part = |t: &Task, levels: &Levels| {
+            let urgency = Urgency::new(&factors, levels, &types);
+            let score = urgency.score(t, &Signals::default().held(both()), &now(&zones, 10));
+            let part = score
+                .parts
+                .into_iter()
+                .find(|p| p.factor == factor)
+                .unwrap();
+            (part.value, part.path, part.level.to_string())
+        };
+        let says = |value: f64, path: &String, level: &str| (value, path.clone(), level.to_owned());
+        let levels = Levels::standard(&factors);
+        assert_eq!(part(&plain, &levels), says(standard, &general, "standard"));
+        let levels = levels.with(key("between"), between);
+        assert_eq!(part(&plain, &levels), says(1.0, &general, "between"));
+        let levels = levels.with(key("person"), person);
+        assert_eq!(part(&plain, &levels), says(2.5, &general, "person"));
+        assert_eq!(part(&a_bill, &levels), says(-0.5, &of_bills, "person"));
+    }
 }

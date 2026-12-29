@@ -85,6 +85,12 @@ pub enum Refusal {
     /// The parent is in another space.
     #[error("a subtask is in the space of its task")]
     OtherSpace,
+    /// A task cannot wait for itself, also not by way of others.
+    #[error("a task cannot wait for itself")]
+    WaitsForItself,
+    /// The task to wait for is in another space.
+    #[error("a task waits only for tasks of its own space")]
+    WaitsElsewhere,
     /// Not a rule like `FREQ=WEEKLY`.
     #[error("not a recurrence rule")]
     Rule,

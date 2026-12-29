@@ -31,13 +31,13 @@ use hive_record::ical::{
 use crate::SCHEMA_MAJOR;
 use crate::fields::{
     COMPLETED_AT, CREATED_AT, DELETED_AT, DELETED_BY, DONE, DUE, ICAL_EXTRA, KIND_TASK, LIST_ID,
-    NOTES, ORIGIN, PARENT_ID, PRIORITY, RRULE, SCHEDULED, SORT_KEY, STATUS, TASK_FIELDS, TITLE,
-    TYPE, UNTIL, UPDATED_AT, WAIT_UNTIL,
+    NEXT, NOTES, ORIGIN, PARENT_ID, PRIORITY, RRULE, SCHEDULED, SORT_KEY, STATUS, TASK_FIELDS,
+    TITLE, TYPE, UNTIL, UPDATED_AT, WAIT_UNTIL,
 };
 use crate::standard::STANDARDS;
 use crate::task::{
-    Task, TaskError, data_field, due_value, mail_of_url, ms, origin_value, read_ical_extra,
-    read_origin, stage_field, stored_status, url_of, write,
+    Task, TaskError, data_field, depends_field, due_value, mail_of_url, ms, origin_value,
+    read_ical_extra, read_origin, stage_field, stored_status, url_of, write,
 };
 use crate::{Due, Origin, Status};
 
@@ -248,6 +248,15 @@ fn known_fields(task: &Task, out: &mut String) {
         let property = standard.and_then(|s| s.write(&value));
         out.push_str(&exact_line(field, &value, property.is_some()));
         out.push_str(&property.unwrap_or_default());
+    }
+    let waits_for = task.depends_on.iter().map(|id| depends_field(*id));
+    for field in task
+        .next
+        .then(|| NEXT.to_owned())
+        .into_iter()
+        .chain(waits_for)
+    {
+        out.push_str(&field_line(&field, &Value::Bool(true)));
     }
     for (of_type, stage) in &task.stages {
         let stage = Value::Str(stage.to_string());

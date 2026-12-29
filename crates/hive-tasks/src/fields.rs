@@ -29,6 +29,11 @@ pub const UNTIL: &str = "until";
 pub const RRULE: &str = "rrule";
 /// `data/<type>/<field>`: the fields of a type.
 pub const DATA_PREFIX: &str = "data/";
+/// `tag/<name>`, one field per tag, so two devices that tag at the same time lose nothing. This
+/// version knows only [`NEXT`]; any other one is kept in `Task::extra`.
+pub const NEXT: &str = "tag/next";
+/// `depends/<task id>`: a task it waits for, one field each for the same reason.
+pub const DEPENDS_PREFIX: &str = "depends/";
 /// `stage/<type>`: the stage among those of a type.
 pub const STAGE_PREFIX: &str = "stage/";
 pub const DELETED_AT: &str = "deleted_at";
@@ -39,8 +44,9 @@ pub const NAME: &str = "name";
 /// iCalendar properties of an imported VTODO that this version does not map, kept verbatim.
 pub const ICAL_EXTRA: &str = "ical_extra";
 
-/// Fields of a task this version knows, besides those that start with [`DATA_PREFIX`] and
-/// [`STAGE_PREFIX`] (everything else is kept in `Task::extra`).
+/// Fields of a task this version knows, besides [`NEXT`] and those that start with
+/// [`DATA_PREFIX`], [`STAGE_PREFIX`] or [`DEPENDS_PREFIX`] (everything else is kept in
+/// `Task::extra`).
 pub const TASK_FIELDS: &[&str] = &[
     hive_sync::doc::KIND_FIELD,
     hive_sync::doc::SCHEMA_FIELD,

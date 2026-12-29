@@ -40,7 +40,7 @@ pub struct Relations {
     pub is_subtask: bool,
     /// Others are shown under it.
     pub has_subtasks: bool,
-    /// Another unfinished task holds it up. Whoever keeps such dependencies says so.
+    /// Another unfinished task holds it up ([`holds`](crate::holds)).
     pub blocked: bool,
 }
 

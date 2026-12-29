@@ -20,6 +20,11 @@ impl Weight {
             .then_some(Self(thousandths))
     }
 
+    /// A weight of this package, known to be in range (a test checks each).
+    pub(crate) fn fixed(thousandths: i32) -> Self {
+        Self(thousandths)
+    }
+
     /// In thousandths.
     #[must_use]
     pub fn thousandths(self) -> i32 {

@@ -8,7 +8,7 @@ RustyMail embeds them locally (SQLite); Hive Mind Personal/Teams wrap them in La
 | `hive-sync` | One Automerge document per record, the envelope, sync over a server that only stores and relays |
 | `hive-record` | What every record module shares: guarded writes, derived ids, iCalendar lines |
 | `hive-time` | Dates and times with and without a zone |
-| `hive-tasks` | Tasks and lists: status, priority, subtasks, own types as data, urgency; VTODO |
+| `hive-tasks` | Tasks and lists: status, priority, subtasks, dependencies, own types as data, urgency; VTODO |
 | `hive-calendar` | Events and calendars with recurrence; iCalendar |
 | `hive-contacts` | A directory of people that builds itself from mail and the phone's address book; vCard |
 

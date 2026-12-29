@@ -279,3 +279,45 @@ proptest! {
         prop_assert!(!import(&mut other, &ical, 6));
     }
 }
+
+fn next_and_waiting() -> Device {
+    let mut d = with_task(1);
+    let patch = TaskPatch::default()
+        .next(true)
+        .depends_on(id(8), true)
+        .depends_on(id(9), true);
+    change(&mut d, &patch, &Types::standard(), 3);
+    d
+}
+
+#[test]
+fn next_and_the_tasks_to_wait_for_survive_the_way_out_and_in() {
+    let mut d = next_and_waiting();
+    let ical = to_vtodo(&task(&d));
+    let mut other = device(2);
+    assert!(import(&mut other, &ical, 5));
+    assert_eq!(content(task(&other)), content(task(&d)));
+    let t = task(&other);
+    assert!(t.next && t.depends_on == [id(8), id(9)].into());
+    assert!(!import(&mut d, &ical, 6), "the same again changes nothing");
+    assert!(!import(&mut other, &to_vtodo(&t), 7));
+    // Taken back here after the export: the older text does not bring it back.
+    let back = TaskPatch::default().next(false).depends_on(id(8), false);
+    change(&mut d, &back, &Types::standard(), 8);
+    assert!(!import(&mut d, &ical, 9));
+    assert!(!to_vtodo(&task(&d)).contains("NEXT"));
+}
+
+#[test]
+fn a_text_without_next_and_dependencies_leaves_them_alone() {
+    let mut d = next_and_waiting();
+    let before = content(task(&d));
+    let ical = without(&to_vtodo(&task(&d)), "X-HIVE-FIELD");
+    assert!(!import(&mut d, &ical, 5));
+    let renamed = ical.replace("SUMMARY:Milk", "SUMMARY:Bread");
+    assert!(import(&mut d, &renamed, 6));
+    let mut after = content(task(&d));
+    assert_eq!(after.title, "Bread");
+    after.title.clone_from(&before.title);
+    assert_eq!(after, before);
+}

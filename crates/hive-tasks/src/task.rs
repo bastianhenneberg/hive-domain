@@ -8,9 +8,9 @@ use jiff::Timestamp;
 
 use crate::check::check_field;
 use crate::fields::{
-    COMPLETED_AT, CREATED_AT, DATA_PREFIX, DELETED_AT, DELETED_BY, DONE, DUE, ICAL_EXTRA,
-    KIND_TASK, LIST_ID, NOTES, ORIGIN, PARENT_ID, PRIORITY, RRULE, SCHEDULED, SORT_KEY,
-    STAGE_PREFIX, STATUS, TASK_FIELDS, TITLE, TYPE, UNTIL, UPDATED_AT, WAIT_UNTIL,
+    COMPLETED_AT, CREATED_AT, DATA_PREFIX, DELETED_AT, DELETED_BY, DEPENDS_PREFIX, DONE, DUE,
+    ICAL_EXTRA, KIND_TASK, LIST_ID, NEXT, NOTES, ORIGIN, PARENT_ID, PRIORITY, RRULE, SCHEDULED,
+    SORT_KEY, STAGE_PREFIX, STATUS, TASK_FIELDS, TITLE, TYPE, UNTIL, UPDATED_AT, WAIT_UNTIL,
 };
 use crate::setters::setters;
 use crate::standard::{STANDARDS, is_rule, value_or_line};
@@ -95,6 +95,10 @@ pub struct Task {
     /// The task it says it is a subtask of; [`shown_parents`](crate::shown_parents) says where
     /// it is shown.
     pub parent_id: Option<DocumentId>,
+    /// To do next: a person put it before the others.
+    pub next: bool,
+    /// The tasks it says it waits for; [`holds`](crate::holds) says which of them hold it up.
+    pub depends_on: BTreeSet<DocumentId>,
     /// Its type; `None` is a plain task.
     pub type_key: Option<Key>,
     /// The stage it had in each type it was; see [`Task::stage`].
@@ -188,6 +192,10 @@ pub struct NewTask {
     pub priority: Option<Priority>,
     /// The task it is a subtask of.
     pub parent_id: Option<DocumentId>,
+    /// To do next.
+    pub next: bool,
+    /// The tasks it waits for.
+    pub depends_on: BTreeSet<DocumentId>,
     /// Its type.
     pub type_key: Option<Key>,
     /// The stage of its type; sets the status.
@@ -226,6 +234,8 @@ impl NewTask {
             status: Status::Open,
             priority: None,
             parent_id: None,
+            next: false,
+            depends_on: BTreeSet::new(),
             type_key: None,
             stage: None,
             data: BTreeMap::new(),
@@ -243,6 +253,7 @@ impl NewTask {
         value status: Status,
         some priority: Priority,
         some parent_id: DocumentId,
+        value next: bool,
         some type_key: Key,
         some stage: Key,
         some wait_until: Due,
@@ -250,6 +261,13 @@ impl NewTask {
         some until: Due,
         some_text rrule,
     );
+
+    /// Let it wait for another task, and for the others named like this.
+    #[must_use]
+    pub fn depends_on(mut self, task: DocumentId) -> Self {
+        self.depends_on.insert(task);
+        self
+    }
 
     /// Fill in one field of its type.
     #[must_use]
@@ -274,6 +292,8 @@ impl NewTask {
             priority: None,
             completed_at: None,
             parent_id: None,
+            next: false,
+            depends_on: BTreeSet::new(),
             type_key: None,
             stages: BTreeMap::new(),
             data: BTreeMap::new(),
@@ -301,6 +321,8 @@ impl NewTask {
                 .then(|| self.status.clone()),
             priority: self.priority.clone().map(Some),
             parent_id: self.parent_id.map(Some),
+            next: self.next.then_some(true),
+            depends_on: self.depends_on.iter().map(|id| (*id, true)).collect(),
             type_key: self.type_key.clone().map(Some),
             stage: self.stage.clone().map(Some),
             data: self
@@ -340,6 +362,10 @@ pub struct TaskPatch {
     pub priority: Option<Option<Priority>>,
     /// Put it under another task.
     pub parent_id: Option<Option<DocumentId>>,
+    /// To do next or not.
+    pub next: Option<bool>,
+    /// Tasks it waits for from now on (`true`) or no longer (`false`); the others stay.
+    pub depends_on: BTreeMap<DocumentId, bool>,
     /// New type; `Some(None)` makes it a plain task. What the old type held is kept.
     pub type_key: Option<Option<Key>>,
     /// New stage of its (new) type; sets the status the stage stands for.
@@ -370,6 +396,7 @@ impl TaskPatch {
         some status: Status,
         some priority: Option<Priority>,
         some parent_id: Option<DocumentId>,
+        some next: bool,
         some type_key: Option<Key>,
         some stage: Option<Key>,
         some wait_until: Option<Due>,
@@ -379,6 +406,13 @@ impl TaskPatch {
         some list_id: DocumentId,
         some_text sort_key,
     );
+
+    /// Let it wait for another task (`true`) or no longer (`false`).
+    #[must_use]
+    pub fn depends_on(mut self, task: DocumentId, waits: bool) -> Self {
+        self.depends_on.insert(task, waits);
+        self
+    }
 
     /// Set one field of its (new) type; `None` clears it.
     #[must_use]
@@ -404,6 +438,14 @@ impl TaskPatch {
             after.extra.remove(ORIGIN);
         }
         put(&mut after.parent_id, self.parent_id.as_ref());
+        put(&mut after.next, self.next.as_ref());
+        for (id, waits) in &self.depends_on {
+            if *waits {
+                after.depends_on.insert(*id);
+            } else {
+                after.depends_on.remove(id);
+            }
+        }
         put(&mut after.priority, self.priority.as_ref());
         put(&mut after.rrule, self.rrule.as_ref());
         for (to, new) in [
@@ -538,6 +580,26 @@ pub(crate) fn data_field(of_type: &Key, field: &Key) -> String {
     format!("{DATA_PREFIX}{of_type}/{field}")
 }
 
+pub(crate) fn depends_field(on: DocumentId) -> String {
+    format!("{DEPENDS_PREFIX}{on}")
+}
+
+/// The task a `depends/<task id>` field names; `None` for any other field.
+pub(crate) fn depends_id(field: &str) -> Option<DocumentId> {
+    let id: DocumentId = field.strip_prefix(DEPENDS_PREFIX)?.parse().ok()?;
+    // An id written in another way would be a second field for the same task.
+    (depends_field(id) == field).then_some(id)
+}
+
+/// A yes that is stored; a no is an empty field.
+fn yes(holds: bool) -> Value {
+    if holds {
+        Value::Bool(true)
+    } else {
+        Value::Null
+    }
+}
+
 pub(crate) fn stage_field(of_type: &Key) -> String {
     format!("{STAGE_PREFIX}{of_type}")
 }
@@ -650,6 +712,8 @@ pub(crate) fn read_task(view: &DocView) -> Result<Task, TaskError> {
         lines: stored_lines(view),
         extra: BTreeMap::new(),
     };
+    let mut next = false;
+    let mut depends_on = BTreeSet::new();
     let mut stages = BTreeMap::new();
     let mut data: BTreeMap<Key, BTreeMap<Key, Value>> = BTreeMap::new();
     for field in view.fields() {
@@ -657,6 +721,20 @@ pub(crate) fn read_task(view: &DocView) -> Result<Task, TaskError> {
             continue;
         }
         let value = any_value(view, &field);
+        let waits_for = depends_id(&field);
+        if field == NEXT || waits_for.is_some() {
+            match value {
+                Value::Bool(false) | Value::Null => {}
+                Value::Bool(true) => {
+                    next |= waits_for.is_none();
+                    depends_on.extend(waits_for);
+                }
+                _ => {
+                    reader.extra.insert(field, value);
+                }
+            }
+            continue;
+        }
         let part = |prefix| field.strip_prefix(prefix);
         if let Some((of_type, key)) = part(DATA_PREFIX).and_then(two_keys) {
             if value != Value::Null {
@@ -695,6 +773,8 @@ pub(crate) fn read_task(view: &DocView) -> Result<Task, TaskError> {
         status,
         priority: reader.text(PRIORITY, |s| filled(s).map(|s| Priority::from_key(&s))),
         parent_id: reader.text(PARENT_ID, |s| s.parse().ok()),
+        next,
+        depends_on,
         type_key: type_key.filter(|k| k.as_str() != PLAIN),
         stages,
         data,
@@ -856,6 +936,13 @@ fn changes(patch: &TaskPatch, before: &Task, after: &Task, view: Option<&DocView
             c.set(field, &value(before), value(after));
         }
     }
+    if patch.next.is_some() {
+        c.set(NEXT, &yes(before.next), yes(after.next));
+    }
+    for id in patch.depends_on.keys() {
+        let waits = |t: &Task| yes(t.depends_on.contains(id));
+        c.set(&depends_field(*id), &waits(before), waits(after));
+    }
     if patch.done.is_some() || patch.status.is_some() || patch.stage.is_some() {
         c.status(after);
     }
@@ -910,6 +997,38 @@ fn check_parent<S: DocStore + OutboxStore, L: Seal>(
     Ok(())
 }
 
+/// Refuse to wait for a task that waits for this one, directly or by way of others, or for one of
+/// another space. One that is not here (yet) is taken at its word.
+fn check_depends<S: DocStore + OutboxStore, L: Seal>(
+    replica: &Replica<S, L>,
+    task: &Task,
+    added: Vec<DocumentId>,
+) -> Result<(), TaskError> {
+    for id in &added {
+        if *id != task.id && replica.exists(*id)? && load_task(replica, *id)?.space != task.space {
+            return Err(Refusal::WaitsElsewhere.into());
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut ahead = added;
+    while let Some(id) = ahead.pop() {
+        if id == task.id {
+            return Err(Refusal::WaitsForItself.into());
+        }
+        // A circle of others is none of this task's making.
+        if !seen.insert(id) || !replica.exists(id)? {
+            continue;
+        }
+        match load_task(replica, id) {
+            Ok(other) => ahead.extend(other.depends_on),
+            // Something another task was let wait for before it was here. It waits for nothing.
+            Err(TaskError::WrongKind(..)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// The task after the change, if everything about the change is allowed.
 fn checked<S: DocStore + OutboxStore, L: Seal>(
     replica: &Replica<S, L>,
@@ -922,6 +1041,8 @@ fn checked<S: DocStore + OutboxStore, L: Seal>(
     if let Some(parent) = after.parent_id.filter(|p| Some(*p) != task.parent_id) {
         check_parent(replica, task, parent)?;
     }
+    let added = after.depends_on.difference(&task.depends_on);
+    check_depends(replica, task, added.copied().collect())?;
     let mut found = problems(&after, types);
     if after.type_key == task.type_key {
         for problem in problems(task, types) {
