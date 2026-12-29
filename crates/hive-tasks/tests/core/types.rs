@@ -629,7 +629,8 @@ fn a_type_with_a_field_of_a_newer_kind_can_be_changed() {
     for (field, value) in &newer {
         assert_eq!(view.value(field).as_ref(), Some(value), "{field}");
     }
-    // Such a field can be renamed and taken away, but it stays what it is.
+    // Such a stage can be renamed, and such a field also taken away, but it stays what it is.
+    def.stages.get_mut(&key("sent")).unwrap().name = "Posted".into();
     let place = def.fields.get_mut(&key("place")).unwrap();
     place.name = "Where".into();
     place.removed = true;
@@ -667,4 +668,39 @@ fn what_is_taken_away_keeps_the_day_it_went() {
         let day = view.value(&format!("{of}deleted_at"));
         assert_eq!(day, Some(Value::Int(at(5).as_millisecond())), "{of}");
     }
+}
+
+/// The same for a built-in type: what another app says of it is left alone, and it still loosens
+/// nothing here.
+#[test]
+fn a_built_in_type_another_app_changed_can_still_be_extended() {
+    let mut d = device(1);
+    let mail = key("mail");
+    let account = FieldDef::default().rule(Rule::Required);
+    let def = TypeDef::new(mail.clone(), "Letter").field(key("account"), account);
+    assert!(save(&mut d, &def, 1));
+    let newer = [
+        ("core/origin", text("forbidden")),
+        ("field/account/kind", text("location")),
+        ("field/account/deleted_at", Value::Int(5)),
+        ("field/thread/kind", text("text")),
+        ("stage/read/name", text("Read")),
+        ("deleted_at", Value::Int(5)),
+    ];
+    let edits = newer.each_ref().map(|(f, v)| Edit::set(*f, v.clone()));
+    d.edit(type_id(&KEY, &mail), &edits, at(2)).unwrap();
+    let mut def = load_type(&d, type_id(&KEY, &mail)).unwrap().def;
+    def.name = "Post".into();
+    def.fields.get_mut(&key("account")).unwrap().rule = None;
+    assert!(save(&mut d, &def, 3));
+    let view = d.view(type_id(&KEY, &mail)).unwrap();
+    for (field, value) in &newer {
+        assert_eq!(view.value(field).as_ref(), Some(value), "{field}");
+    }
+    let types = in_force(&d);
+    let in_force = types.get(&mail).unwrap();
+    assert_eq!(in_force.name, "Post");
+    assert_eq!(in_force.core[&CoreField::Origin], Rule::Required);
+    assert_eq!(in_force.fields[&key("account")].kind, Some(FieldKind::Text));
+    assert!(!in_force.removed && !in_force.fields[&key("account")].removed);
 }
