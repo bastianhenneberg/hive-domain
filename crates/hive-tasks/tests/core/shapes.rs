@@ -7,7 +7,7 @@ use hive_sync::doc::{DocView, Edit, Rekey, Value};
 use hive_sync::envelope::{DocumentId, Space};
 use hive_tasks::{
     CoreField, Origin, Priority, Rule, SettingsPatch, TaskPatch, TaskRekey, TypeDef, TypeDoc,
-    Types, from_vtodo, load_type, problems, save_type, settings_id, to_vtodo, type_id,
+    Types, delete_task, from_vtodo, load_type, problems, save_type, settings_id, to_vtodo, type_id,
     update_settings,
 };
 
@@ -296,6 +296,165 @@ fn an_export_can_be_read_and_says_nothing_new_whatever_form_a_field_has() {
                 "{field} {shape:?}: nothing changed"
             );
             assert_eq!(content(task(&d)), before);
+        }
+    }
+}
+
+const URL: &str = "URL:mid:b@example.org";
+
+/// A task with a field it cannot read and, from an import, a line with the same meaning.
+fn beside(field: &str, value: Option<&str>, line: &str) -> Device {
+    let mut d = with(field, Shape::Float);
+    if let Some(value) = value {
+        raw(&mut d, field, text(value), 2);
+    }
+    raw(&mut d, "ical_extra", text(&format!("X-A:1\n{line}")), 3);
+    d
+}
+
+#[test]
+fn a_kept_line_beside_a_field_it_cannot_read_says_nothing_new() {
+    let parent = format!("RELATED-TO:{}", id(9));
+    let cases = [
+        ("origin", None, URL),
+        ("priority", None, "PRIORITY:4"),
+        // Not a wrong form, but a key of a newer app: the property has no word for it.
+        ("priority", Some("critical"), "PRIORITY:4"),
+        ("completed_at", None, "COMPLETED:20270101T000000Z"),
+        ("completed_at", Some("?!"), "COMPLETED:20270101T000000Z"),
+        ("parent_id", None, &parent),
+        ("scheduled", None, "DTSTART:20270101T080000Z"),
+        ("scheduled", Some("?!"), "DTSTART:20270101T080000Z"),
+        ("rrule", None, "RRULE:FREQ=DAILY"),
+    ];
+    for (field, value, line) in cases {
+        let mut d = beside(field, value, line);
+        let before = content(task(&d));
+        let stored = view(&d).value(field);
+        let ical = to_vtodo(&task(&d));
+        assert!(!import(&mut d, &ical, 5), "{field}: nothing changed");
+        // Another program changes something else.
+        let renamed = ical.replace("SUMMARY:Milk", "SUMMARY:Bread");
+        assert!(import(&mut d, &renamed, 6));
+        let mut after = content(task(&d));
+        assert_eq!(std::mem::replace(&mut after.title, "Milk".into()), "Bread");
+        assert_eq!(after, before, "{field}");
+        let more = ical.replace("END:VTODO", "X-B:2\r\nEND:VTODO");
+        assert!(import(&mut d, &more, 7));
+        assert_eq!(view(&d).value(field), stored, "{field}");
+        let mut lines = task(&d).ical_extra;
+        lines.sort();
+        let mut all = ["X-A:1", "X-B:2", line];
+        all.sort_unstable();
+        assert_eq!(lines, all);
+    }
+    for shape in [Shape::List, Shape::Map] {
+        let mut d = beside("origin", None, URL);
+        put(&mut d, id(TASK), "origin", shape);
+        let ical = to_vtodo(&task(&d));
+        assert!(!import(&mut d, &ical, 5), "{shape:?}: nothing changed");
+    }
+}
+
+#[test]
+fn what_another_program_says_anew_beside_such_a_field_counts() {
+    let after = |field, line: &str, from: &str, to: &str| {
+        let mut d = beside(field, None, line);
+        let ical = to_vtodo(&task(&d));
+        assert!(ical.contains(from));
+        assert!(import(&mut d, &ical.replace(from, to), 5));
+        task(&d)
+    };
+    let origin = |uri| Some(Origin::from_uri(uri).unwrap());
+    let t = after("origin", URL, URL, "URL:mid:c@example.org");
+    assert_eq!((t.origin, t.extra.len()), (origin("mid:c@example.org"), 0));
+    // The same mail, but said in so many words.
+    let exact = "X-HIVE-FIELD-ORIGIN;VALUE=TEXT:mid:b@example.org\r\nEND:VTODO";
+    let t = after("origin", URL, "END:VTODO", exact);
+    assert_eq!((t.origin, t.extra.len()), (origin("mid:b@example.org"), 0));
+    let t = after("priority", "PRIORITY:4", "PRIORITY:4", "PRIORITY:1");
+    assert_eq!((t.priority, t.extra.len()), (Some(Priority::Urgent), 0));
+    // An older line that a field it can read hides was not in the text, so this is new.
+    let mut d = crate::with_task(1);
+    raw(&mut d, "priority", text("low"), 2);
+    raw(&mut d, "ical_extra", text("PRIORITY:1"), 3);
+    let ical = to_vtodo(&task(&d));
+    let changed = ical.replace("\r\nPRIORITY:7", "\r\nPRIORITY:1");
+    assert_ne!(changed, ical);
+    assert!(import(&mut d, &changed, 5));
+    assert_eq!(task(&d).priority, Some(Priority::Urgent));
+}
+
+#[test]
+fn what_another_program_empties_is_empty() {
+    let mut d = crate::with_task(1);
+    let due = TaskPatch::default().due(Some("2027-01-25".parse().unwrap()));
+    assert!(change(&mut d, &due, &Types::standard(), 2));
+    delete_task(&mut d, id(TASK), "someone", at(3)).unwrap();
+    let ical = to_vtodo(&task(&d));
+    let deleted_at = format!("X-HIVE-DELETED-AT:{}", at(3).as_millisecond());
+    let mut emptied = ical.clone();
+    for (from, to) in [
+        ("SUMMARY:Milk\r\n", ""),
+        ("DUE;VALUE=DATE:20270125\r\n", ""),
+        (deleted_at.as_str(), "X-HIVE-DELETED-AT:"),
+        (
+            "X-HIVE-DELETED-BY;VALUE=TEXT:someone",
+            "X-HIVE-DELETED-BY;VALUE=TEXT:",
+        ),
+        (
+            "X-HIVE-SORT-KEY;VALUE=TEXT:a",
+            "X-HIVE-SORT-KEY;VALUE=TEXT:",
+        ),
+    ] {
+        assert!(emptied.contains(from), "{from} in {ical}");
+        emptied = emptied.replace(from, to);
+    }
+    assert!(import(&mut d, &emptied, 5));
+    let t = task(&d);
+    assert_eq!(
+        (t.title.as_str(), t.sort_key.as_str(), t.due),
+        ("", "", None)
+    );
+    assert_eq!((t.deleted_at, t.deleted_by), (None, None));
+}
+
+#[test]
+fn a_new_value_replaces_one_it_cannot_read() {
+    for shape in [Shape::Map, Shape::Float] {
+        for (field, from, to) in [
+            ("title", "SUMMARY:", "SUMMARY:Bread"),
+            ("due", "END:VTODO", "DUE;VALUE=DATE:20270125\r\nEND:VTODO"),
+            (
+                "sort_key",
+                "X-HIVE-SORT-KEY;VALUE=TEXT:",
+                "X-HIVE-SORT-KEY;VALUE=TEXT:b",
+            ),
+            (
+                "deleted_at",
+                "X-HIVE-DELETED-AT:",
+                "X-HIVE-DELETED-AT:1800000003000",
+            ),
+            (
+                "deleted_by",
+                "X-HIVE-DELETED-BY;VALUE=TEXT:",
+                "X-HIVE-DELETED-BY;VALUE=TEXT:x",
+            ),
+        ] {
+            let mut d = with(field, shape);
+            let ical = to_vtodo(&task(&d));
+            assert!(ical.contains(from), "{from} in {ical}");
+            assert!(import(&mut d, &ical.replace(from, to), 5), "{field}");
+            let t = task(&d);
+            assert_eq!(t.extra.len(), 0, "{field} {shape:?}");
+            let read = match field {
+                "title" => t.title == "Bread",
+                "due" => t.due == Some("2027-01-25".parse().unwrap()),
+                "sort_key" => t.sort_key == "b",
+                "deleted_at" => t.deleted_at == Some(at(3)),
+                _ => t.deleted_by.as_deref() == Some("x"),
+            };
+            assert!(read, "{field} {shape:?}");
         }
     }
 }

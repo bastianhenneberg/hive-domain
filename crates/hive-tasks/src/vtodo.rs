@@ -76,6 +76,8 @@ pub struct VTodo {
     /// `X-HIVE-FIELD-ORIGIN`, else a `URL` naming a mail (`mid:`). `None` = neither is there,
     /// which leaves the origin alone; `Some(None)` = removed.
     pub origin: Option<Option<Origin>>,
+    /// Only a `URL` names the origin.
+    origin_is_url: bool,
     /// Finished: done or cancelled.
     pub done: bool,
     /// The status, from `X-HIVE-FIELD-STATUS` and `STATUS` together.
@@ -324,6 +326,7 @@ pub fn from_vtodo(text: &str) -> Result<VTodo, TaskError> {
         notes: String::new(),
         due: None,
         origin: None,
+        origin_is_url: false,
         done: false,
         status: Status::Open,
         status_is_rough: true,
@@ -435,6 +438,7 @@ pub fn from_vtodo(text: &str) -> Result<VTodo, TaskError> {
     v.id = uid.ok_or_else(|| invalid("no UID"))?;
     if v.origin.is_none() && !v.extra.contains_key(ORIGIN) {
         v.origin = v.foreign.iter().find_map(|l| mail_of_url(l)).map(Some);
+        v.origin_is_url = v.origin.is_some();
     }
     if let Some(origin @ Some(_)) = &v.origin {
         v.foreign.retain(|l| mail_of_url(l) != *origin);
@@ -537,27 +541,39 @@ fn import_edits(v: &VTodo, base: &DocView) -> Vec<Edit> {
     // As a long text it is not the origin of the task, but the text says the same.
     let as_text = || Origin::from_uri(&base.text(ORIGIN)?).ok();
     let base_origin = read_origin(base).or_else(as_text);
+    // A `URL` that was there before, beside an origin this version cannot read.
+    let old_url = read_ical_extra(base, None).into_iter().find(|l| {
+        v.origin_is_url && unread.contains_key(ORIGIN) && Some(mail_of_url(l)) == v.origin
+    });
     let new_origin = v.origin.as_ref().filter(|origin| match origin {
-        Some(_) => **origin != base_origin,
+        Some(_) => **origin != base_origin && old_url.is_none(),
         // Also removes a value this version cannot read.
         None => !matches!(stored_value(base, ORIGIN), None | Some(Value::Null)),
     });
     if let Some(origin) = new_origin {
         edits.push(Edit::set(ORIGIN, origin_value(origin.as_ref())));
     }
-    let foreign = v.foreign.join("\n");
     // The `URL` of an origin that goes must go too.
-    let shown = base_origin.as_ref().filter(|_| new_origin.is_none());
-    if foreign != read_ical_extra(base, shown).join("\n") {
-        edits.push(Edit::set(ICAL_EXTRA, Value::Str(foreign)));
+    let shown = match &old_url {
+        Some(url) => mail_of_url(url),
+        None => base_origin.filter(|_| new_origin.is_none()),
+    };
+    let kept = read_ical_extra(base, shown.as_ref());
+    if v.foreign.join("\n") != kept.join("\n") {
+        let lines: Vec<String> = v.foreign.iter().cloned().chain(old_url).collect();
+        edits.push(Edit::set(ICAL_EXTRA, Value::Str(lines.join("\n"))));
     }
     status_edits(v, base, &mut edits);
     for standard in &STANDARDS {
-        // The property counts now, so our field must not stand in front of it.
+        // The property counts now, so our field must not stand in front of it. One that was there
+        // before and says the same is no answer to the field.
         let stored = base.value(standard.field);
+        let said = |lines: &[String]| standard.find(lines).map(|(_, value)| value);
+        let property = said(&v.foreign);
         if !v.extra.contains_key(standard.field)
             && stored.is_some_and(|value| value != Value::Null)
-            && standard.find(&v.foreign).is_some()
+            && property.is_some()
+            && property != said(&kept)
         {
             edits.push(Edit::set(standard.field, Value::Null));
         }
