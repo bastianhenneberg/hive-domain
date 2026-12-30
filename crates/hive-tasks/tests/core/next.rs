@@ -1,10 +1,13 @@
 use std::collections::BTreeMap;
 
 use hive_sync::doc::Value;
-use hive_tasks::{Factors, Levels, Signals, TaskPatch, Types, Urgency};
+use hive_tasks::{
+    FactorDef, Factors, Levels, Shape, Signals, TaskPatch, Types, Urgency, create_task,
+};
 
+use crate::settings::weight;
 use crate::urgency::now;
-use crate::{change, key, raw, task, text, with_task};
+use crate::{at, change, device, key, new_task, raw, task, text, with_task};
 
 fn next(next: bool) -> TaskPatch {
     TaskPatch::default().next(next)
@@ -55,6 +58,42 @@ fn next_counts_once_whoever_says_it() {
             found.to_bits(),
             f64::to_bits(total),
             "{by_task} {signals:?}"
+        );
+    }
+}
+
+/// Whoever counts days under that name says them itself. Until then the due date counts.
+#[test]
+fn next_says_nothing_to_a_factor_of_that_name_that_counts_days() {
+    let zones = BTreeMap::new();
+    let types = Types::standard();
+    let mut d = device(1);
+    let new = new_task(crate::TASK).due("2027-01-15".parse().unwrap());
+    create_task(&mut d, &new, &types, at(1)).unwrap();
+    let max = weight(1000);
+    for shape in [
+        Shape::Near {
+            max,
+            window_days: 10,
+        },
+        Shape::PerDay { per_day: max, max },
+    ] {
+        let mut factors = Factors::default();
+        let own = FactorDef::new(key("next"), shape).replaces(key("due"));
+        factors.register(own).unwrap();
+        let levels = Levels::standard(&factors);
+        let urgency = Urgency::new(&factors, &levels, &types);
+        let mut t = task(&d);
+        let score = |t: &_, signals| urgency.score(t, &signals, &now(&zones, 10));
+        let before = score(&t, Signals::default());
+        assert!(before.parts.iter().any(|p| p.factor == "due"));
+        t.next = true;
+        assert_eq!(score(&t, Signals::default()), before);
+        let said = score(&t, Signals::default().with_days(key("next"), 5));
+        let factors: Vec<_> = said.parts.iter().map(|p| p.factor.as_str()).collect();
+        assert!(
+            factors.contains(&"next") && !factors.contains(&"due"),
+            "{factors:?}"
         );
     }
 }

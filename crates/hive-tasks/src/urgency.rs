@@ -104,7 +104,9 @@ impl FactorDef {
     }
 
     fn applies(&self, task: &Task, signals: &Signals) -> bool {
-        signals.applies.contains(&self.key) || (task.next && self.key.as_str() == NEXT)
+        let of_task = task.next && self.key.as_str() == NEXT;
+        // One of that name that counts days is another matter: the task says no days.
+        signals.applies.contains(&self.key) || (of_task && matches!(self.shape, Shape::Applies(_)))
     }
 }
 
