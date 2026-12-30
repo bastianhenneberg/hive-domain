@@ -16,7 +16,7 @@ use jiff::Timestamp;
 use crate::fields::{KIND_TYPE, UPDATED_AT};
 use crate::ids::{check_space, type_id};
 use crate::setters::setters;
-use crate::task::{TaskError, ms, write};
+use crate::task::{TaskError, any_value, ms, stored_value, write};
 use crate::{Currency, FieldKind, Key, SCHEMA_MAJOR, Status};
 
 const NAME_MAX: usize = 100;
@@ -417,7 +417,7 @@ pub struct TypeDoc {
     pub def: TypeDef,
     /// Schema major.
     pub schema: i64,
-    /// Fields this version does not know.
+    /// Fields this version does not know, and known ones in a form it cannot read.
     pub extra: BTreeMap<String, Value>,
 }
 
@@ -447,10 +447,7 @@ fn read_type(view: &DocView) -> Result<TypeDoc, TaskError> {
     let mut def = TypeDef::new(key, "");
     let mut extra = BTreeMap::new();
     for field in view.fields() {
-        let value = view.text(&field).map_or_else(
-            || view.value(&field).unwrap_or(Value::Unsupported),
-            Value::Str,
-        );
+        let value = any_value(view, &field);
         if value != Value::Null && read_part(&mut def, &field, &value).is_none() {
             extra.insert(field, value);
         }
@@ -470,7 +467,10 @@ fn read_part(def: &mut TypeDef, field: &str, value: &Value) -> Option<()> {
     let key = |k: &str| Key::new(k).ok();
     let path: Vec<&str> = field.split('/').collect();
     match *path.as_slice() {
-        [hive_sync::doc::KIND_FIELD | hive_sync::doc::SCHEMA_FIELD | UPDATED_AT | KEY] => {}
+        [hive_sync::doc::KIND_FIELD | KEY] => {}
+        [hive_sync::doc::SCHEMA_FIELD | UPDATED_AT] => {
+            value.as_int()?;
+        }
         [NAME] => def.name = text()?,
         [DELETED_AT] => def.removed = true,
         ["core", core] => {
@@ -604,12 +604,15 @@ pub fn save_type<S: DocStore + OutboxStore, L: Seal>(
         .into_iter()
         .chain(no_longer_counts)
         .filter_map(|(field, value)| {
-            let stored = view.as_ref().and_then(|v| v.value(&field));
+            let stored = view.as_ref().and_then(|v| stored_value(v, &field));
+            let is_text = view.as_ref().is_some_and(|v| v.is_text(&field));
             let gone = field.ends_with(DELETED_AT);
             match (&stored, &value) {
                 (None, Value::Null) => None,
                 // Taken away already: the first time stays.
                 (Some(old), Value::Int(_)) if gone && *old != Value::Null => None,
+                // A long text that says the same.
+                (Some(old), _) if is_text && *old == value => None,
                 _ if unread(&field, &value) => None,
                 _ => Some(Edit::set(field, value)),
             }

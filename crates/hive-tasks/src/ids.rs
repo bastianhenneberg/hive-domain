@@ -10,7 +10,7 @@ use crate::fields::{
     DATA_PREFIX, KIND_LIST, KIND_SETTINGS, KIND_TASK, KIND_TYPE, LIST_ID, ORIGIN, PARENT_ID,
 };
 use crate::origin::UNLINKED_SCHEME;
-use crate::task::{depends_field, depends_id};
+use crate::task::{any_value, depends_field, depends_id};
 use crate::{Key, Origin, SCHEMA_MAJOR, TaskError};
 
 const TYPE_CONTEXT: &[u8] = b"hive-tasks/type/v1";
@@ -97,12 +97,16 @@ impl Rekey for TaskRekey<'_> {
         let mut edits = Vec::new();
         let mut arrivals = Vec::new();
         for field in view.fields() {
-            let Some(value) = view.value(&field).filter(|v| *v != Value::Null) else {
+            let value = any_value(view, &field);
+            if value == Value::Null {
                 continue;
-            };
+            }
             if let Some(new) = depends_id(&field).and_then(|id| moved.get(&id)) {
-                arrivals.push(Edit::set(depends_field(*new), value));
-                edits.push(Edit::set(field, Value::Null));
+                // What cannot be written under the new name stays under the old one.
+                if value != Value::Unsupported && !view.is_text(&field) {
+                    arrivals.push(Edit::set(depends_field(*new), value));
+                    edits.push(Edit::set(field, Value::Null));
+                }
                 continue;
             }
             let to = if field == ORIGIN || field.starts_with(DATA_PREFIX) {
@@ -113,7 +117,13 @@ impl Rekey for TaskRekey<'_> {
             } else {
                 None
             };
-            edits.extend(to.map(|to| Edit::set(field, Value::Str(to))));
+            edits.extend(to.map(|to| {
+                if view.is_text(&field) {
+                    Edit::text(field, to)
+                } else {
+                    Edit::set(field, Value::Str(to))
+                }
+            }));
         }
         // After every field that empties: a new id can be the old one of another task.
         edits.extend(arrivals);

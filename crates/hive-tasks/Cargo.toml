@@ -22,6 +22,8 @@ serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]
+# Only to write what our own API cannot: lists and maps, as a newer app might.
+automerge.workspace = true
 criterion.workspace = true
 proptest.workspace = true
 

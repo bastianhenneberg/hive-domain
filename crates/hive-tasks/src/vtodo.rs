@@ -9,6 +9,9 @@
 //!   changed it, and it counts. Versions before 0.9 write the field without that parameter.
 //! - Other properties of an imported VTODO (`X-APPLE-…`, `CATEGORIES` …) are kept verbatim, and
 //!   so is one of those above until someone changes the value here.
+//! - A list or a map has no form in iCalendar and stays out, also as an origin: read elsewhere,
+//!   such a text makes a task that does not say it came from somewhere. So does a known field in a
+//!   form this version cannot read, if older versions refuse a text with it.
 //! - The origin goes out as `X-HIVE-FIELD-ORIGIN`, the form v0.7.0 gives the field it does not
 //!   know. A mail also goes out as `URL:mid:…` for other programs, unless the task has a `URL`
 //!   of its own.
@@ -37,7 +40,8 @@ use crate::fields::{
 use crate::standard::STANDARDS;
 use crate::task::{
     Task, TaskError, data_field, depends_field, due_value, mail_of_url, ms, origin_value,
-    read_ical_extra, read_origin, stage_field, stored_status, url_of, write,
+    read_ical_extra, read_origin, read_task, stage_field, stored_status, stored_value, url_of,
+    write,
 };
 use crate::{Due, Origin, Status};
 
@@ -107,8 +111,12 @@ pub struct VTodo {
 /// A document field of an `X-HIVE-FIELD-…` name, unless it is one this crate knows (those
 /// have their own properties; only those in [`EXACT`] use this form).
 fn prop_to_field(name: &str) -> Option<String> {
-    hive_record::ical::prop_to_field(name)
-        .filter(|f| EXACT.contains(&f.as_str()) || !TASK_FIELDS.contains(&f.as_str()))
+    hive_record::ical::prop_to_field(name).filter(|f| has_field_line(f))
+}
+
+/// Whether a field may come as `X-HIVE-FIELD-…`.
+fn has_field_line(field: &str) -> bool {
+    EXACT.contains(&field) || !TASK_FIELDS.contains(&field)
 }
 
 /// Export a task as a VCALENDAR with one VTODO.
@@ -190,7 +198,7 @@ pub fn to_vtodo(task: &Task) -> String {
         }
     }
     known_fields(task, &mut out);
-    for (field, value) in &task.extra {
+    for (field, value) in task.extra.iter().filter(|(f, _)| has_field_line(f)) {
         out.push_str(&field_line(field, value));
     }
     for raw in &task.ical_extra {
@@ -503,8 +511,12 @@ fn base_value(base: &DocView, field: &str) -> Option<Value> {
 /// Edits that bring the document from `base` to what the VTODO says.
 fn import_edits(v: &VTodo, base: &DocView) -> Vec<Edit> {
     let mut edits = Vec::new();
+    let unread = read_task(base).map(|t| t.extra).unwrap_or_default();
     let mut set = |field: &str, value: Value| {
-        if base_value(base, field).as_ref() != Some(&value) {
+        // What this version cannot read went out as empty, so empty says nothing new.
+        let is_empty = value == Value::Null || value.as_str() == Some("");
+        let is_new = base_value(base, field).as_ref() != Some(&value);
+        if is_new && !(is_empty && unread.contains_key(field)) {
             edits.push(Edit::set(field, value));
         }
     };
@@ -522,11 +534,13 @@ fn import_edits(v: &VTodo, base: &DocView) -> Vec<Edit> {
     if let Some(d) = &v.deleted_by {
         set(DELETED_BY, d.clone().map_or(Value::Null, Value::Str));
     }
-    let base_origin = read_origin(base);
+    // As a long text it is not the origin of the task, but the text says the same.
+    let as_text = || Origin::from_uri(&base.text(ORIGIN)?).ok();
+    let base_origin = read_origin(base).or_else(as_text);
     let new_origin = v.origin.as_ref().filter(|origin| match origin {
         Some(_) => **origin != base_origin,
         // Also removes a value this version cannot read.
-        None => !matches!(base.value(ORIGIN), None | Some(Value::Null)),
+        None => !matches!(stored_value(base, ORIGIN), None | Some(Value::Null)),
     });
     if let Some(origin) = new_origin {
         edits.push(Edit::set(ORIGIN, origin_value(origin.as_ref())));
@@ -574,7 +588,8 @@ fn status_edits(v: &VTodo, base: &DocView, edits: &mut Vec<Edit>) {
     let same = if v.status_is_rough {
         ical_status(&before) == ical_status(&v.status)
     } else {
-        before == v.status
+        // As a long text it does not count, but the text says the same.
+        before == v.status || base.text(STATUS).as_deref() == Some(v.status.as_str())
     };
     if same {
         return;

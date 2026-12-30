@@ -10,6 +10,7 @@ mod ical;
 mod next;
 mod parity;
 mod settings;
+mod shapes;
 mod spaces;
 mod status;
 mod tree;

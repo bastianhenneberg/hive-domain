@@ -95,7 +95,8 @@ pub fn create_list<S: DocStore + OutboxStore, L: Seal>(
     Ok(replica.create(&list.space, KIND_LIST, SCHEMA_MAJOR, list.id, &edits, at)?)
 }
 
-/// Read a list.
+/// Read a list. A field this version does not know or cannot read is not shown; it stays in the
+/// document.
 ///
 /// # Errors
 /// [`TaskError::WrongKind`], sync errors.

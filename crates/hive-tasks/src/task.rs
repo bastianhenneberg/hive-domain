@@ -82,7 +82,8 @@ pub struct Task {
     pub notes: String,
     /// Due date.
     pub due: Option<Due>,
-    /// Where it came from. A stored value that is no valid origin stays in `extra`.
+    /// Where it came from. A stored value that is no valid origin, in whatever form, stays in
+    /// `extra`: with `origin` there, the task came from somewhere too.
     pub origin: Option<Origin>,
     /// Finished, done or cancelled: what versions before 0.9 know of the status.
     pub done: bool,
@@ -125,7 +126,9 @@ pub struct Task {
     pub created_at: Option<Timestamp>,
     /// Display only.
     pub updated_at: Option<Timestamp>,
-    /// Fields this version does not know (from a newer app). Never written by this version.
+    /// Fields this version does not know, and known ones in a form it cannot read (both from a
+    /// newer app). A long text is there as text, a list or a map as [`Value::Unsupported`]. They
+    /// stay as they are until a change says something else in their place.
     pub extra: BTreeMap<String, Value>,
     /// iCalendar properties kept from an import (content lines, unfolded).
     pub ical_extra: Vec<String>,
@@ -652,6 +655,9 @@ struct Reader<'a> {
 
 impl Reader<'_> {
     fn read<T>(&mut self, field: &str, read: impl FnOnce(&Value) -> Option<T>) -> Option<T> {
+        if self.extra.contains_key(field) {
+            return None;
+        }
         let value = value_or_line(self.view, field, &self.lines)?;
         let result = read(&value);
         if result.is_none() {
@@ -664,16 +670,35 @@ impl Reader<'_> {
         self.read(field, |v| read(v.as_str()?))
     }
 
+    fn string(&mut self, field: &str) -> Option<String> {
+        self.text(field, |s| Some(s.to_owned()))
+    }
+
     fn date(&mut self, field: &str) -> Option<Due> {
         self.text(field, |s| s.parse().ok())
     }
+
+    fn time(&mut self, field: &str) -> Option<Timestamp> {
+        self.read(field, |v| ts(Some(v.clone())))
+    }
 }
 
-fn any_value(view: &DocView, field: &str) -> Value {
+/// The value of a field that is there: a long text as text, a list or a map as
+/// [`Value::Unsupported`].
+pub(crate) fn any_value(view: &DocView, field: &str) -> Value {
     view.text(field).map_or_else(
         || view.value(field).unwrap_or(Value::Unsupported),
         Value::Str,
     )
+}
+
+/// As [`any_value`]; `None` when the field is missing. [`DocView::value`] says so of a long text,
+/// a list and a map too.
+pub(crate) fn stored_value(view: &DocView, field: &str) -> Option<Value> {
+    view.value(field).or_else(|| {
+        let is_there = view.fields().iter().any(|f| f == field);
+        is_there.then(|| any_value(view, field))
+    })
 }
 
 /// The value of a content line, if it is a `URL`.
@@ -707,8 +732,6 @@ pub(crate) fn read_task(view: &DocView) -> Result<Task, TaskError> {
     {
         return Err(TaskError::WrongKind(id, KIND_TASK));
     }
-    let str_of = |f: &str| view.value(f).and_then(|v| v.as_str().map(str::to_owned));
-    let origin = read_origin(view);
     let mut reader = Reader {
         view,
         lines: stored_lines(view),
@@ -719,10 +742,19 @@ pub(crate) fn read_task(view: &DocView) -> Result<Task, TaskError> {
     let mut stages = BTreeMap::new();
     let mut data: BTreeMap<Key, BTreeMap<Key, Value>> = BTreeMap::new();
     for field in view.fields() {
+        let value = any_value(view, &field);
         if TASK_FIELDS.contains(&field.as_str()) {
+            // Only the notes are a long text. The others are read as values below.
+            let is_readable = if field == NOTES {
+                view.is_text(NOTES) || value == Value::Null
+            } else {
+                view.value(&field).is_some()
+            };
+            if !is_readable {
+                reader.extra.insert(field, value);
+            }
             continue;
         }
-        let value = any_value(view, &field);
         let waits_for = depends_id(&field);
         if field == NEXT || waits_for.is_some() {
             match value {
@@ -750,27 +782,24 @@ pub(crate) fn read_task(view: &DocView) -> Result<Task, TaskError> {
             reader.extra.insert(field, value);
         }
     }
-    if origin.is_none() && !matches!(view.value(ORIGIN), None | Some(Value::Null)) {
-        reader
-            .extra
-            .insert(ORIGIN.to_owned(), any_value(view, ORIGIN));
-    }
-    let done = view.value(DONE).and_then(|v| v.as_bool()).unwrap_or(false);
+    let origin = reader.text(ORIGIN, |s| Origin::from_uri(s).ok());
     let filled = |s: &str| (!s.is_empty()).then(|| s.to_owned());
-    // For `extra`, should it have another form.
+    // For `extra`, should they have another form.
     reader.text(STATUS, filled);
+    reader.string(ICAL_EXTRA);
+    reader.read(hive_sync::doc::SCHEMA_FIELD, Value::as_int);
     let status = stored_status(view);
-    let completed_at = reader.read(COMPLETED_AT, |v| ts(Some(v.clone())));
+    let completed_at = reader.time(COMPLETED_AT);
     let type_key = reader.text(TYPE, |s| Key::new(s).ok());
     Ok(Task {
         id,
         space: view.space().clone(),
-        list_id: str_of(LIST_ID).and_then(|s| s.parse().ok()),
-        sort_key: str_of(SORT_KEY).unwrap_or_default(),
-        title: str_of(TITLE).unwrap_or_default(),
+        list_id: reader.text(LIST_ID, |s| s.parse().ok()),
+        sort_key: reader.string(SORT_KEY).unwrap_or_default(),
+        title: reader.string(TITLE).unwrap_or_default(),
         notes: view.text(NOTES).unwrap_or_default(),
-        due: str_of(DUE).and_then(|s| s.parse().ok()),
-        done,
+        due: reader.date(DUE),
+        done: reader.read(DONE, Value::as_bool).unwrap_or(false),
         completed_at: completed_at.filter(|_| status == Status::Done),
         status,
         priority: reader.text(PRIORITY, |s| filled(s).map(|s| Priority::from_key(&s))),
@@ -784,11 +813,11 @@ pub(crate) fn read_task(view: &DocView) -> Result<Task, TaskError> {
         scheduled: reader.date(SCHEDULED),
         until: reader.date(UNTIL),
         rrule: reader.text(RRULE, |s| is_rule(s).then(|| s.to_owned())),
-        deleted_at: ts(view.value(DELETED_AT)),
-        deleted_by: str_of(DELETED_BY),
+        deleted_at: reader.time(DELETED_AT),
+        deleted_by: reader.string(DELETED_BY),
         schema: hive_record::schema_of(view),
-        created_at: ts(view.value(CREATED_AT)),
-        updated_at: ts(view.value(UPDATED_AT)),
+        created_at: reader.time(CREATED_AT),
+        updated_at: reader.time(UPDATED_AT),
         extra: reader.extra,
         ical_extra: read_ical_extra(view, origin.as_ref()),
         origin,
@@ -849,7 +878,7 @@ impl Changes<'_> {
             .push(Edit::set(STATUS, text_or_null(Some(after.status.as_str()))));
         let completed_at = after.completed_at.map_or(Value::Null, ms);
         // Also one an older version left behind when it opened the task again.
-        let stored = self.view.and_then(|v| v.value(COMPLETED_AT));
+        let stored = self.view.and_then(|v| stored_value(v, COMPLETED_AT));
         if completed_at != Value::Null
             || stored.is_some_and(|v| v != Value::Null)
             || self.before.completed_at.is_some()

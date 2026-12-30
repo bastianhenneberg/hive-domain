@@ -12,7 +12,7 @@ use crate::SCHEMA_MAJOR;
 use crate::fields::{KIND_SETTINGS, UPDATED_AT};
 use crate::ids::{check_space, settings_id};
 use crate::setters::setters;
-use crate::task::{TaskError, ms, write};
+use crate::task::{TaskError, ms, stored_value, write};
 use crate::weights::{Weight, Weights, check};
 
 const URGENCY_ENABLED: &str = "urgency_enabled";
@@ -59,7 +59,8 @@ impl SettingsPatch {
 }
 
 /// The settings of a space; the defaults when nobody changed any. A weight this version cannot
-/// use is passed over, so the level below counts. `id_key` is the key of the space.
+/// use is passed over, so the level below counts, and a switch it cannot read counts as on. Both
+/// stay in the document. `id_key` is the key of the space.
 ///
 /// # Errors
 /// [`TaskError::WrongSpace`] with the key of another space; sync errors.
@@ -127,7 +128,7 @@ pub fn update_settings<S: DocStore + OutboxStore, L: Seal>(
                 check(path, *weight)?;
                 edits.push(Edit::set(field, Value::Int(weight.thousandths().into())));
             }
-            None if exists && replica.view(id)?.value(&field).is_some() => {
+            None if exists && stored_value(&replica.view(id)?, &field).is_some() => {
                 edits.push(Edit::set(field, Value::Null));
             }
             None => {}
