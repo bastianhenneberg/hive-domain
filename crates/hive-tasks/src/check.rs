@@ -85,7 +85,8 @@ pub enum Refusal {
     /// The parent is in another space.
     #[error("a subtask is in the space of its task")]
     OtherSpace,
-    /// A task cannot wait for itself, also not by way of others.
+    /// A task cannot wait for itself, also not by way of others. Finished tasks and those in the
+    /// trash count here: they hold up nobody now, but opened again they would close the circle.
     #[error("a task cannot wait for itself")]
     WaitsForItself,
     /// The task to wait for is in another space.

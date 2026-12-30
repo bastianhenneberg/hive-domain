@@ -262,7 +262,8 @@ impl NewTask {
         some_text rrule,
     );
 
-    /// Let it wait for another task, and for the others named like this.
+    /// Let it wait for another task, and for the others named like this. A circle is refused,
+    /// also one by way of a finished or trashed task.
     #[must_use]
     pub fn depends_on(mut self, task: DocumentId) -> Self {
         self.depends_on.insert(task);
@@ -364,7 +365,8 @@ pub struct TaskPatch {
     pub parent_id: Option<Option<DocumentId>>,
     /// To do next or not.
     pub next: Option<bool>,
-    /// Tasks it waits for from now on (`true`) or no longer (`false`); the others stay.
+    /// Tasks it waits for from now on (`true`) or no longer (`false`); the others stay. A circle
+    /// is refused, also one by way of a finished or trashed task.
     pub depends_on: BTreeMap<DocumentId, bool>,
     /// New type; `Some(None)` makes it a plain task. What the old type held is kept.
     pub type_key: Option<Option<Key>>,
@@ -998,7 +1000,8 @@ fn check_parent<S: DocStore + OutboxStore, L: Seal>(
 }
 
 /// Refuse to wait for a task that waits for this one, directly or by way of others, or for one of
-/// another space. One that is not here (yet) is taken at its word.
+/// another space. One that is not here (yet) is taken at its word. A finished or trashed one is
+/// followed like any other, because it can come back.
 fn check_depends<S: DocStore + OutboxStore, L: Seal>(
     replica: &Replica<S, L>,
     task: &Task,

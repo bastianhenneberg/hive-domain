@@ -99,6 +99,34 @@ fn a_task_never_waits_for_itself() {
     assert!(change(&mut d, &both, &types, 4));
 }
 
+/// It holds up nobody now, but it would the moment someone opens it again or takes it back.
+#[test]
+fn a_circle_by_way_of_a_finished_or_trashed_task_is_refused_too() {
+    let types = Types::standard();
+    let status = |status| TaskPatch::default().status(status);
+    for end in [Some(Status::Done), Some(Status::Cancelled), None] {
+        let mut d = with_task(1);
+        add(&mut d, 3, &[TASK]);
+        add(&mut d, 4, &[3]);
+        if let Some(end) = &end {
+            update_task(&mut d, id(3), &status(end.clone()), &types, at(3)).unwrap();
+        } else {
+            delete_task(&mut d, id(3), "me", at(3)).unwrap();
+        }
+        assert_eq!(held(&d, [TASK, 3, 4]), [FREE; 3], "{end:?}");
+        for on in [3, 4] {
+            let why = refused(&mut d, &waits_for(on), &types);
+            assert_eq!(why, Refusal::WaitsForItself, "{end:?} on {on}");
+        }
+        // The way out: the finished one no longer waits.
+        if end.is_none() {
+            restore_task(&mut d, id(3), at(4)).unwrap();
+        }
+        update_task(&mut d, id(3), &no_longer(TASK), &types, at(5)).unwrap();
+        assert!(change(&mut d, &waits_for(3), &types, 6), "{end:?}");
+    }
+}
+
 #[test]
 fn a_task_waits_in_its_own_space_and_for_one_that_is_missing() {
     let types = Types::standard();
